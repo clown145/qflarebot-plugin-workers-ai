@@ -1,0 +1,25 @@
+{
+  "name": "qflarebot-plugin-workers-ai",
+  "version": "0.1.0",
+  "description": "Cloudflare Workers AI 统一集成底座：管理对话、生图、改图、语音与向量模型，对外提供 workers-ai 服务",
+  "license": "MIT",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "keywords": [
+    "qflarebot-plugin"
+  ],
+  "scripts": {
+    "build": "qqbot-plugin build",
+    "sync": "qqbot-plugin build && node -e \"require('node:fs').copyFileSync('dist/manifest.json','manifest.json')\"",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250917.0",
+    "@qqbot/plugin-cli": "file:../QFlareBot/packages/plugin-cli",
+    "@qqbot/sdk": "file:../QFlareBot/packages/sdk",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  }
+}

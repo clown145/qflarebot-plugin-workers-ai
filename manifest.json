@@ -1,0 +1,77 @@
+{
+  "name": "workers-ai",
+  "version": "0.1.0",
+  "apiVersion": 7,
+  "permissions": [
+    "kv",
+    "net"
+  ],
+  "depends": {},
+  "conflicts": [],
+  "commands": [
+    {
+      "name": "wai",
+      "permission": "bot_admin",
+      "description": "查看 Workers AI 状态与模型",
+      "usage": "/wai [test [提示词]]"
+    }
+  ],
+  "regex": [],
+  "events": [],
+  "buttons": [],
+  "cron": [],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/ui/*",
+      "auth": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/state",
+      "auth": "admin"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/config",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/config/reset",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/test/chat",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/test/image",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/test/tts",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/test/embed",
+      "auth": "admin"
+    }
+  ],
+  "hasMiddleware": false,
+  "services": [
+    "workers-ai"
+  ],
+  "durableObjects": [],
+  "displayName": "Workers AI",
+  "description": "Cloudflare Workers AI 统一集成底座：管理对话、生图、改图、语音与向量模型，对外提供 workers-ai 服务",
+  "ui": {
+    "path": "/ui/",
+    "title": "Workers AI",
+    "icon": "cpu"
+  }
+}
