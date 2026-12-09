@@ -39,12 +39,12 @@ export function isValidBase64(base64: string): boolean {
   return true
 }
 
-export function base64ToUint8Array(
-  input: string,
+export function decodeRawBase64(
+  rawBase64: string,
   maxBytes = MAX_BINARY_BYTES,
   errorCode: 'bad_request' | 'bad_response' = 'bad_request',
 ): Uint8Array {
-  const { base64 } = stripDataUri(input)
+  const base64 = rawBase64.replace(/\s+/g, '')
   if (!base64) {
     throw new WorkersAIError(errorCode, 'Base64 内容为空')
   }
@@ -76,6 +76,16 @@ export function base64ToUint8Array(
     bytes[i] = binary.charCodeAt(i)
   }
   return bytes
+}
+
+export function base64ToUint8Array(
+  input: string,
+  maxBytes = MAX_BINARY_BYTES,
+  errorCode: 'bad_request' | 'bad_response' = 'bad_request',
+  allowDataUri = true,
+): Uint8Array {
+  const rawBase64 = allowDataUri ? stripDataUri(input).base64 : input
+  return decodeRawBase64(rawBase64, maxBytes, errorCode)
 }
 
 // ---------- MIME 魔数识别 ----------
@@ -350,6 +360,65 @@ function isBlockedIpv6Groups(groups: number[]): boolean {
   return ula || linkLocal || siteLocal || multicast
 }
 
+const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g
+
+function countChar(text: string, ch: string): number {
+  let count = 0
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === ch) count += 1
+  }
+  return count
+}
+
+/**
+ * 脱敏错误消息与日志中的 URL：剥离凭据（user:pass@）、?query 与 #fragment，
+ * 防止预签名媒体链接（如 ?X-Amz-Signature=... / ?token=...）泄漏。
+ */
+export function sanitizeUrlForError(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    parsed.username = ''
+    parsed.password = ''
+    parsed.search = ''
+    parsed.hash = ''
+    return parsed.toString()
+  } catch {
+    const withoutCreds = trimmed.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/|\/\/)[^/?#]*@/, '$1')
+    const withoutQuery = withoutCreds.split(/[?#]/, 1)[0] ?? ''
+    return withoutQuery.replace(/[\r\n]+/g, ' ').slice(0, 200)
+  }
+}
+
+/** 将错误文本内嵌的 URL 全部脱敏（剥离凭据、?query 与 #fragment）。 */
+export function stripUrlQuery(text: string): string {
+  if (!text) return ''
+  return text.replace(URL_IN_TEXT_RE, (match) => {
+    let raw = match
+    let suffix = ''
+    while (raw.length > 0) {
+      const last = raw[raw.length - 1]!
+      if (last === ',' || last === ';') {
+        suffix = last + suffix
+        raw = raw.slice(0, -1)
+        continue
+      }
+      if (
+        (last === ')' && countChar(raw, ')') > countChar(raw, '(')) ||
+        (last === ']' && countChar(raw, ']') > countChar(raw, '[')) ||
+        (last === '}' && countChar(raw, '}') > countChar(raw, '{'))
+      ) {
+        suffix = last + suffix
+        raw = raw.slice(0, -1)
+        continue
+      }
+      break
+    }
+    return sanitizeUrlForError(raw) + suffix
+  })
+}
+
 export function isBlockedHostname(hostname: string): boolean {
   if (!hostname) return true
   if (hostname.startsWith('[') || hostname.includes(':')) {
@@ -377,6 +446,7 @@ export function isBlockedHostname(hostname: string): boolean {
     normalized.endsWith('.localdomain') ||
     normalized.endsWith('.local') ||
     normalized.endsWith('.internal') ||
+    normalized === 'metadata' ||
     normalized === 'metadata.goog' ||
     normalized.endsWith('.metadata.goog')
   ) {
@@ -390,7 +460,7 @@ export function assertSafeHttpsUrl(rawUrl: string): URL {
   try {
     parsed = new URL(rawUrl)
   } catch {
-    throw new WorkersAIError('bad_request', `无效的 URL：${rawUrl}`)
+    throw new WorkersAIError('bad_request', `无效的 URL：${sanitizeUrlForError(rawUrl)}`)
   }
   if (parsed.protocol !== 'https:') {
     throw new WorkersAIError('ssrf_blocked', `仅允许拉取 HTTPS 资源地址，已拒绝协议：${parsed.protocol}`)
@@ -466,7 +536,7 @@ export async function fetchBinaryUrl(
         }
         throw new WorkersAIError(
           'upstream',
-          `拉取远程媒体失败：${err instanceof Error ? err.message : String(err)}`,
+          `拉取远程媒体失败：${stripUrlQuery(err instanceof Error ? err.message : String(err))}`,
           { cause: err },
         )
       }
@@ -538,7 +608,7 @@ export async function fetchBinaryUrl(
         }
         throw new WorkersAIError(
           'upstream',
-          `读取远程媒体失败：${err instanceof Error ? err.message : String(err)}`,
+          `读取远程媒体失败：${stripUrlQuery(err instanceof Error ? err.message : String(err))}`,
           { cause: err },
         )
       }
@@ -610,7 +680,7 @@ export async function resolveBinaryInput(
       return makeResolvedBinary(fetched.bytes, undefined, fetched.contentType)
     }
     const { base64, contentType } = stripDataUri(trimmed)
-    const bytes = base64ToUint8Array(base64, maxBytes, 'bad_request')
+    const bytes = decodeRawBase64(base64, maxBytes, 'bad_request')
     if (bytes.byteLength === 0) throw new WorkersAIError('bad_request', 'Base64 内容不能为空')
     return makeResolvedBinary(bytes, base64, contentType)
   }
@@ -623,7 +693,7 @@ export async function resolveBinaryInput(
     }
     if ('base64' in input && typeof input.base64 === 'string') {
       const { base64, contentType } = stripDataUri(input.base64)
-      const bytes = base64ToUint8Array(base64, maxBytes, 'bad_request')
+      const bytes = decodeRawBase64(base64, maxBytes, 'bad_request')
       if (bytes.byteLength === 0) throw new WorkersAIError('bad_request', 'Base64 内容不能为空')
       const mime = input.contentType ?? contentType
       return makeResolvedBinary(bytes, base64, mime)
@@ -857,7 +927,7 @@ export async function normalizeBinaryOutput(
       }
       throw new WorkersAIError(
         'upstream',
-        `读取模型二进制响应失败：${err instanceof Error ? err.message : String(err)}`,
+        `读取模型二进制响应失败：${stripUrlQuery(err instanceof Error ? err.message : String(err))}`,
         { cause: err },
       )
     }
@@ -905,7 +975,7 @@ export async function normalizeBinaryOutput(
     if (!isValidBase64(base64)) {
       throw new WorkersAIError('bad_response', '模型返回的字符串不是合法的 Base64 媒体数据')
     }
-    const bytes = base64ToUint8Array(base64, maxBytes, 'bad_response')
+    const bytes = decodeRawBase64(base64, maxBytes, 'bad_response')
     if (bytes.byteLength === 0) throw new WorkersAIError('bad_response', '模型返回了空的 Base64 数据')
     return {
       base64,
@@ -927,7 +997,7 @@ export async function normalizeBinaryOutput(
           throw new WorkersAIError('bad_response', `模型返回字段 ${field} 包含非 Base64 原始二进制字符`)
         }
         const { base64, contentType } = stripDataUri(value)
-        const bytes = base64ToUint8Array(base64, maxBytes, 'bad_response')
+        const bytes = decodeRawBase64(base64, maxBytes, 'bad_response')
         if (bytes.byteLength === 0) throw new WorkersAIError('bad_response', `模型返回字段 ${field} 为空`)
         return {
           base64,

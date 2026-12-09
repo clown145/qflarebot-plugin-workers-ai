@@ -162,6 +162,35 @@ describe('WorkersAIService', () => {
 
       await expect(
         service.chat({
+          messages: [{ role: 'user', content: [{ type: 'image', url: 'https://metadata/computeMetadata/v1/' }] }],
+        }),
+      ).rejects.toMatchObject({ code: 'ssrf_blocked' })
+
+      // Presigned URL query strings must not leak into upstream fetch errors
+      const leakyFetch = vi
+        .fn<typeof fetch>()
+        .mockRejectedValueOnce(new Error('connect failed https://cdn.example.com/p.png?X-Amz-Signature=topsecret999'))
+      const leakyService = createWorkersAIService(ctx, { fetchImpl: leakyFetch })
+      let chatFetchErr: unknown
+      try {
+        await leakyService.chat({
+          messages: [
+            {
+              role: 'user',
+              content: [{ type: 'image', url: 'https://cdn.example.com/p.png?X-Amz-Signature=topsecret999' }],
+            },
+          ],
+        })
+      } catch (err) {
+        chatFetchErr = err
+      }
+      expect(chatFetchErr).toBeInstanceOf(WorkersAIError)
+      expect((chatFetchErr as WorkersAIError).code).toBe('upstream')
+      expect((chatFetchErr as WorkersAIError).message).not.toContain('topsecret999')
+      expect((chatFetchErr as WorkersAIError).message).toContain('https://cdn.example.com/p.png')
+
+      await expect(
+        service.chat({
           messages: [{ role: 'user', content: [{ type: 'audio', data: 'AQID' }] }],
         }),
       ).rejects.toMatchObject({ code: 'unsupported' })
@@ -234,6 +263,36 @@ describe('WorkersAIService', () => {
           messages: [{ role: 'user', content: [{ type: 'image', data: '!!!bad!!!', media_type: 'image/png' }] }],
         }),
       ).rejects.toMatchObject({ code: 'bad_request' })
+      // Rejects nested and whitespace-obfuscated data: URIs in both part.url and part.data
+      for (const payload of [
+        'data:image/png;base64,data:image/svg+xml;base64,AQID',
+        'data:image/png;base64,d\nata:image/svg+xml;base64,AQID',
+      ]) {
+        await expect(
+          service.chat({
+            messages: [{ role: 'user', content: [{ type: 'image', url: payload }] }],
+          }),
+        ).rejects.toMatchObject({ code: 'bad_request' })
+        await expect(
+          service.chat({
+            messages: [{ role: 'user', content: [{ type: 'image', data: payload, media_type: 'image/png' }] }],
+          }),
+        ).rejects.toMatchObject({ code: 'bad_request' })
+      }
+      for (const obfuscated of ['d\nata:image/png;base64,AQID', 'd\nata:image/svg+xml;base64,AQID']) {
+        // part.url falls through to assertSafeHttpsUrl (WHATWG URL strips \n -> rejects non-HTTPS data: protocol)
+        await expect(
+          service.chat({
+            messages: [{ role: 'user', content: [{ type: 'image', url: obfuscated }] }],
+          }),
+        ).rejects.toMatchObject({ code: 'ssrf_blocked' })
+        // part.data must reject as invalid raw Base64 instead of re-running stripDataUri()
+        await expect(
+          service.chat({
+            messages: [{ role: 'user', content: [{ type: 'image', data: obfuscated, media_type: 'image/png' }] }],
+          }),
+        ).rejects.toMatchObject({ code: 'bad_request' })
+      }
       // Oversized (> 6 MiB) data URI rejected cleanly
       const overLimitB64 = 'A'.repeat(8_500_000)
       await expect(

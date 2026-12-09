@@ -2,12 +2,15 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   assertSafeHttpsUrl,
   base64ToUint8Array,
+  decodeRawBase64,
   fetchBinaryUrl,
   isBlockedHostname,
   normalizeBinaryOutput,
   resolveBinaryInput,
+  sanitizeUrlForError,
   sniffMimeType,
   stripDataUri,
+  stripUrlQuery,
   uint8ArrayToBase64,
 } from './binary.js'
 import { WorkersAIError } from './contract.js'
@@ -46,6 +49,34 @@ describe('binary & base64 utilities', () => {
       base64ToUint8Array('!!!not-base64!!!', 1024, 'bad_response')
     } catch (err) {
       expect((err as WorkersAIError).code).toBe('bad_response')
+    }
+  })
+
+  it('blocks nested and whitespace-obfuscated data: URIs across base64ToUint8Array, decodeRawBase64, resolveBinaryInput, and normalizeBinaryOutput', async () => {
+    const nested = 'data:image/png;base64,data:image/svg+xml;base64,AQID'
+    const obfuscated = 'd\nata:image/png;base64,AQID'
+    const obfuscatedNested = 'data:image/png;base64,d\nata:image/svg+xml;base64,AQID'
+    const singleValid = 'data:image/png;base64,AQID'
+
+    // base64ToUint8Array strips at most ONE outer data: URI; nested or whitespace-split data: URIs fail
+    expect(() => base64ToUint8Array(nested)).toThrow(WorkersAIError)
+    expect(() => base64ToUint8Array(obfuscated)).toThrow(WorkersAIError)
+    expect(() => base64ToUint8Array(obfuscatedNested)).toThrow(WorkersAIError)
+    expect(() => base64ToUint8Array(singleValid, 1024, 'bad_request', false)).toThrow(WorkersAIError)
+    expect(() => decodeRawBase64(singleValid)).toThrow(WorkersAIError)
+    expect(Array.from(decodeRawBase64('AQ\r\nID'))).toEqual([1, 2, 3])
+
+    for (const bad of [nested, obfuscated, obfuscatedNested]) {
+      await expect(resolveBinaryInput(bad, { timeoutMs: 5000 })).rejects.toMatchObject({ code: 'bad_request' })
+      await expect(resolveBinaryInput({ base64: bad }, { timeoutMs: 5000 })).rejects.toMatchObject({
+        code: 'bad_request',
+      })
+      await expect(
+        normalizeBinaryOutput(bad, { jsonFields: ['image'], fallbackMime: 'image/png' }),
+      ).rejects.toMatchObject({ code: 'bad_response' })
+      await expect(
+        normalizeBinaryOutput({ image: bad }, { jsonFields: ['image'], fallbackMime: 'image/png' }),
+      ).rejects.toMatchObject({ code: 'bad_response' })
     }
   })
 
@@ -240,6 +271,9 @@ describe('SSRF protection & fetch lifecycle on URL media inputs', () => {
       'https://foo.localhost/a.png',
       'https://localhost.localdomain/a.png',
       'https://host.localdomain./a.png',
+      'https://metadata/computeMetadata/v1/',
+      'https://metadata./computeMetadata/v1/',
+      'https://METADATA../secret',
       'https://metadata.goog/computeMetadata/v1/',
       'https://sub.metadata.goog/secret',
       'https://metadata.google.internal/computeMetadata/v1/',
@@ -276,7 +310,10 @@ describe('SSRF protection & fetch lifecycle on URL media inputs', () => {
     }
 
     expect(isBlockedHostname('127.0.0.1..')).toBe(true)
+    expect(isBlockedHostname('metadata')).toBe(true)
+    expect(isBlockedHostname('metadata..')).toBe(true)
     expect(isBlockedHostname('metadata.goog..')).toBe(true)
+    expect(isBlockedHostname('metadata.example.com')).toBe(false)
     expect(isBlockedHostname('example.com')).toBe(false)
     expect(isBlockedHostname('[2001:4860:4860::8888]')).toBe(false)
     expect(assertSafeHttpsUrl('https://cdn.example.com/img.png').hostname).toBe('cdn.example.com')
@@ -374,5 +411,77 @@ describe('SSRF protection & fetch lifecycle on URL media inputs', () => {
     expect(mockFetch).toHaveBeenCalledTimes(2)
     expect(resolved.contentType).toBe('image/png')
     expect(Array.from(resolved.bytes)).toEqual(Array.from(png))
+  })
+
+  it('sanitizes presigned URL query strings, fragments, and credentials in error messages', async () => {
+    expect(
+      sanitizeUrlForError('https://user:secret@cdn.example.com/a.png?X-Amz-Signature=deadbeef&token=xyz#frag'),
+    ).toBe('https://cdn.example.com/a.png')
+    expect(
+      sanitizeUrlForError('https://user:secret@bad host/a.png?X-Amz-Signature=deadbeef#frag'),
+    ).toBe('https://bad host/a.png')
+    expect(
+      stripUrlQuery(
+        'request to https://user:pw@s3.example.com/obj.png?X-Amz-Signature=secret123#top failed (https://[2001:db8::1]/b.png?token=abc)',
+      ),
+    ).toBe('request to https://s3.example.com/obj.png failed (https://[2001:db8::1]/b.png)')
+
+    // 1) Invalid URL error in assertSafeHttpsUrl must not leak query, fragment, or credentials
+    let invalidErr: unknown
+    try {
+      assertSafeHttpsUrl('https://user:secretpass@bad host/img.png?X-Amz-Signature=supersecret&token=tok123#frag')
+    } catch (err) {
+      invalidErr = err
+    }
+    expect(invalidErr).toBeInstanceOf(WorkersAIError)
+    const invalidMsg = (invalidErr as WorkersAIError).message
+    expect(invalidMsg).not.toContain('supersecret')
+    expect(invalidMsg).not.toContain('tok123')
+    expect(invalidMsg).not.toContain('secretpass')
+    expect(invalidMsg).not.toContain('#frag')
+    expect(invalidMsg).toContain('https://bad host/img.png')
+
+    // 2) Upstream fetch failure error must strip presigned query & credentials from thrown Error.message
+    const failingFetch = vi.fn<typeof fetch>().mockRejectedValueOnce(
+      new Error('fetch failed for https://user:pw@cdn.example.com/img.png?X-Amz-Signature=leaked_sig&token=t1#hash'),
+    )
+    let fetchErr: unknown
+    try {
+      await fetchBinaryUrl('https://cdn.example.com/img.png?X-Amz-Signature=leaked_sig', {
+        timeoutMs: 5000,
+        fetchImpl: failingFetch,
+      })
+    } catch (err) {
+      fetchErr = err
+    }
+    expect(fetchErr).toBeInstanceOf(WorkersAIError)
+    expect((fetchErr as WorkersAIError).code).toBe('upstream')
+    expect((fetchErr as WorkersAIError).message).not.toContain('leaked_sig')
+    expect((fetchErr as WorkersAIError).message).not.toContain('user:pw')
+    expect((fetchErr as WorkersAIError).message).not.toContain('#hash')
+    expect((fetchErr as WorkersAIError).message).toContain('https://cdn.example.com/img.png')
+
+    // 3) Mid-stream read error must also strip URL queries from thrown Error.message
+    const brokenStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error('stream error on https://cdn.example.com/a.png?token=secret_stream_tok'))
+      },
+    })
+    const streamErrFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(brokenStream, { status: 200, headers: { 'content-type': 'image/png' } }),
+    )
+    let readErr: unknown
+    try {
+      await fetchBinaryUrl('https://cdn.example.com/a.png?token=secret_stream_tok', {
+        timeoutMs: 5000,
+        fetchImpl: streamErrFetch,
+      })
+    } catch (err) {
+      readErr = err
+    }
+    expect(readErr).toBeInstanceOf(WorkersAIError)
+    expect((readErr as WorkersAIError).code).toBe('upstream')
+    expect((readErr as WorkersAIError).message).not.toContain('secret_stream_tok')
+    expect((readErr as WorkersAIError).message).toContain('https://cdn.example.com/a.png')
   })
 })

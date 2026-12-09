@@ -56,6 +56,7 @@ describe('admin routes & /wai command', () => {
     expect(PAGE_HTML).toContain('/api/catalog')
     expect(PAGE_HTML).toContain('catalogRequestSeq')
     expect(PAGE_HTML).toContain('lastAutoTtsValue')
+    expect(PAGE_HTML).toContain('TTS_FAMILY_SPECS')
     expect(PAGE_HTML).toContain('collectKnownTtsDefaults')
     expect(PAGE_HTML).toContain("addEventListener('close'")
     // 外链必须带 target="_blank" rel="noopener"
@@ -73,12 +74,12 @@ describe('admin routes & /wai command', () => {
     expect(() => new Function(scriptBody)).not.toThrow()
   })
 
-  it('PAGE_HTML syncTtsInputsForSelectedModel resets default speakers cleanly across Aura & MeloTTS switches while preserving custom input', () => {
+  it('PAGE_HTML syncTtsInputsForSelectedModel resets incompatible/default speakers, updates dynamic placeholder, and preserves compatible custom speakers', () => {
     const match = /<script type="module">([\s\S]*?)<\/script>/.exec(PAGE_HTML)
     expect(match).not.toBeNull()
     const scriptBody = match![1]!
     const fnMatch =
-      /(function collectKnownTtsDefaults\(\)[\s\S]*?function syncTtsInputsForSelectedModel\(\)[\s\S]*?\n    \})/.exec(
+      /(const TTS_FAMILY_SPECS = \{[\s\S]*?function syncTtsInputsForSelectedModel\(\)[\s\S]*?\n    \})/.exec(
         scriptBody,
       )
     expect(fnMatch).not.toBeNull()
@@ -103,7 +104,7 @@ describe('admin routes & /wai command', () => {
     const runner = new Function(
       '$',
       'serverState',
-      `let lastAutoTtsValue = '';\n${fnMatch![1]!}\nreturn { syncTtsInputsForSelectedModel };`,
+      `let lastAutoTtsValue = '';\nconst autoFilledTtsValues = new Set();\n${fnMatch![1]!}\nreturn { syncTtsInputsForSelectedModel };`,
     )
     const { syncTtsInputsForSelectedModel } = runner(
       (id: string) => (id === 'ttsModel' ? ttsSelect : ttsInput),
@@ -112,27 +113,70 @@ describe('admin routes & /wai command', () => {
 
     syncTtsInputsForSelectedModel()
     expect(ttsInput.value).toBe('luna')
+    expect(ttsInput.placeholder).toBe('如 luna / thalia / apollo')
 
     ttsSelect.value = 'aura-2-es'
     syncTtsInputsForSelectedModel()
     expect(ttsInput.value).toBe('celeste')
+    expect(ttsInput.placeholder).toBe('如 celeste / sirio / diana')
 
     ttsSelect.value = 'aura-1'
     syncTtsInputsForSelectedModel()
     expect(ttsInput.value).toBe('luna')
+    expect(ttsInput.placeholder).toBe('如 luna / asteria / orion')
 
     ttsSelect.value = 'melotts'
     syncTtsInputsForSelectedModel()
     expect(ttsInput.value).toBe('zh')
+    expect(ttsInput.placeholder).toBe('如 zh / en')
 
-    // User custom speaker is preserved when switching between models
+    // Incompatible custom speaker resets across family switches (e.g. thalia -> aura-2-es / melotts / aura-1)
     ttsSelect.value = 'aura-2-en'
     syncTtsInputsForSelectedModel()
     expect(ttsInput.value).toBe('luna')
     ttsInput.value = 'thalia'
+    ttsSelect.value = 'aura-2-es'
+    syncTtsInputsForSelectedModel()
+    expect(ttsInput.value).toBe('celeste')
+    expect(ttsInput.placeholder).toBe('如 celeste / sirio / diana')
+
+    ttsSelect.value = 'aura-2-en'
+    syncTtsInputsForSelectedModel()
+    ttsInput.value = 'thalia'
+    ttsSelect.value = 'melotts'
+    syncTtsInputsForSelectedModel()
+    expect(ttsInput.value).toBe('zh')
+
+    ttsSelect.value = 'aura-2-en'
+    syncTtsInputsForSelectedModel()
+    ttsInput.value = 'thalia'
     ttsSelect.value = 'aura-1'
     syncTtsInputsForSelectedModel()
-    expect(ttsInput.value).toBe('thalia')
+    expect(ttsInput.value).toBe('luna')
+
+    // Compatible custom speaker (orion is valid on both aura-2-en and aura-1) is preserved, then reset for aura-2-es
+    ttsSelect.value = 'aura-2-en'
+    syncTtsInputsForSelectedModel()
+    ttsInput.value = 'orion'
+    ttsSelect.value = 'aura-1'
+    syncTtsInputsForSelectedModel()
+    expect(ttsInput.value).toBe('orion')
+    ttsSelect.value = 'aura-2-es'
+    syncTtsInputsForSelectedModel()
+    expect(ttsInput.value).toBe('celeste')
+
+    // MeloTTS custom language resets when switching back to Aura, and empty input resets to default
+    ttsSelect.value = 'melotts'
+    syncTtsInputsForSelectedModel()
+    ttsInput.value = 'jp'
+    ttsSelect.value = 'aura-2-en'
+    syncTtsInputsForSelectedModel()
+    expect(ttsInput.value).toBe('luna')
+
+    ttsInput.value = ''
+    ttsSelect.value = 'aura-2-es'
+    syncTtsInputsForSelectedModel()
+    expect(ttsInput.value).toBe('celeste')
   })
 
   it('handles GET /api/catalog with filters, validation, and unbound/unsupported errors', async () => {

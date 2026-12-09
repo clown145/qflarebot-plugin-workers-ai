@@ -1,6 +1,6 @@
 import {
   MAX_BINARY_BYTES,
-  base64ToUint8Array,
+  decodeRawBase64,
   fetchBinaryUrl,
   normalizeBinaryOutput,
   resolveBinaryInput,
@@ -149,7 +149,7 @@ function validateAndCanonicalizeImageDataUri(raw: string): string {
     throw new WorkersAIError('bad_request', `不支持的图片 MIME 类型：${declaredMime}`)
   }
   const cleanB64 = match[2]!.replace(/\s+/g, '')
-  const bytes = base64ToUint8Array(cleanB64, MAX_BINARY_BYTES, 'bad_request')
+  const bytes = decodeRawBase64(cleanB64, MAX_BINARY_BYTES, 'bad_request')
   if (bytes.byteLength === 0) {
     throw new WorkersAIError('bad_request', '图片 Base64 数据不能为空')
   }
@@ -217,7 +217,7 @@ async function convertMessageContent(
           url = validateAndCanonicalizeImageDataUri(trimmedData)
         } else {
           const cleanB64 = trimmedData.replace(/\s+/g, '')
-          const bytes = base64ToUint8Array(cleanB64, MAX_BINARY_BYTES, 'bad_request')
+          const bytes = decodeRawBase64(cleanB64, MAX_BINARY_BYTES, 'bad_request')
           if (bytes.byteLength === 0) {
             throw new WorkersAIError('bad_request', '图片 Base64 数据不能为空')
           }

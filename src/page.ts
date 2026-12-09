@@ -310,8 +310,8 @@ export const PAGE_HTML = `<!doctype html>
               <select id="ttsModel" class="qb-input"></select>
             </div>
             <div class="field">
-              <label for="ttsLang">音色 / 语言（Aura 填 luna / thalia / orion，MeloTTS 填 zh / en）</label>
-              <input id="ttsLang" class="qb-input" type="text" value="luna" placeholder="luna / thalia / orion" />
+              <label for="ttsLang">音色 / 语言（Aura 填音色如 luna / thalia / celeste，MeloTTS 填语言码如 zh / en）</label>
+              <input id="ttsLang" class="qb-input" type="text" value="luna" placeholder="如 luna / thalia / apollo" />
             </div>
           </div>
           <div class="field">
@@ -520,6 +520,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
     let catalogLoaded = false
     let catalogRequestSeq = 0
     let lastAutoTtsValue = ''
+    const autoFilledTtsValues = new Set()
     let confirmResolver = null
 
     function el(tag, attrs, children) {
@@ -680,6 +681,55 @@ Workers AI 提供全球边缘推理能力。</textarea>
       }
     }
 
+    const TTS_FAMILY_SPECS = {
+      melotts: {
+        defaultValue: 'zh',
+        placeholder: '如 zh / en',
+        validValues: new Set(['zh', 'en', 'es', 'fr', 'jp', 'kr']),
+      },
+      'aura-2-es': {
+        defaultValue: 'celeste',
+        placeholder: '如 celeste / sirio / diana',
+        validValues: new Set([
+          'sirio', 'nestor', 'carina', 'celeste', 'alvaro',
+          'diana', 'aquila', 'selena', 'estrella', 'javier',
+        ]),
+      },
+      'aura-2-en': {
+        defaultValue: 'luna',
+        placeholder: '如 luna / thalia / apollo',
+        validValues: new Set([
+          'amalthea', 'andromeda', 'apollo', 'arcas', 'aries', 'asteria', 'athena', 'atlas',
+          'aurora', 'callista', 'cora', 'cordelia', 'delia', 'draco', 'electra', 'harmonia',
+          'helena', 'hera', 'hermes', 'hyperion', 'iris', 'janus', 'juno', 'jupiter',
+          'luna', 'mars', 'minerva', 'neptune', 'odysseus', 'ophelia', 'orion', 'orpheus',
+          'pandora', 'phoebe', 'pluto', 'saturn', 'thalia', 'theia', 'vesta', 'zeus',
+        ]),
+      },
+      'aura-1': {
+        defaultValue: 'luna',
+        placeholder: '如 luna / asteria / orion',
+        validValues: new Set([
+          'angus', 'asteria', 'arcas', 'orion', 'orpheus', 'athena',
+          'luna', 'zeus', 'perseus', 'helios', 'hera', 'stella',
+        ]),
+      },
+      'aura-generic': {
+        defaultValue: 'luna',
+        placeholder: '如 luna / thalia / apollo',
+        validValues: null,
+      },
+    }
+
+    function resolveTtsFamily(info) {
+      if (info.adapter === 'tts-melotts') return 'melotts'
+      const modelId = String(info.modelId || '').toLowerCase()
+      if (modelId.includes('aura-2-es')) return 'aura-2-es'
+      if (modelId.includes('aura-2-en')) return 'aura-2-en'
+      if (modelId.includes('aura-1')) return 'aura-1'
+      return 'aura-generic'
+    }
+
     function collectKnownTtsDefaults() {
       const defaults = new Set(['zh', 'en', 'luna', 'celeste'])
       const sources = [
@@ -688,13 +738,24 @@ Workers AI 提供全球边缘推理能力。</textarea>
       ]
       for (const item of sources) {
         if (typeof item?.defaultParams?.speaker === 'string' && item.defaultParams.speaker.trim()) {
-          defaults.add(item.defaultParams.speaker.trim())
+          defaults.add(item.defaultParams.speaker.trim().toLowerCase())
         }
         if (typeof item?.defaultParams?.lang === 'string' && item.defaultParams.lang.trim()) {
-          defaults.add(item.defaultParams.lang.trim())
+          defaults.add(item.defaultParams.lang.trim().toLowerCase())
         }
       }
       return defaults
+    }
+
+    function isTtsValueCompatible(value, family, nextDefault) {
+      const lower = value.toLowerCase()
+      if (lower === nextDefault.toLowerCase()) return true
+      const spec = TTS_FAMILY_SPECS[family]
+      if (!spec) return true
+      if (spec.validValues) {
+        return spec.validValues.has(lower)
+      }
+      return !TTS_FAMILY_SPECS.melotts.validValues.has(lower)
     }
 
     function syncTtsInputsForSelectedModel() {
@@ -702,19 +763,25 @@ Workers AI 提供全球边缘推理能力。</textarea>
       const info = (serverState?.modelsByCategory?.tts || []).find((m) => m.alias === alias)
       const input = $('ttsLang')
       if (!info) return
-      const isMelo = info.adapter === 'tts-melotts'
+      const family = resolveTtsFamily(info)
+      const spec = TTS_FAMILY_SPECS[family] || TTS_FAMILY_SPECS['aura-generic']
+      const isMelo = family === 'melotts'
       const nextDefault = isMelo
-        ? String(info.defaultParams?.lang || 'zh')
-        : String(
-            info.defaultParams?.speaker ||
-              (String(info.modelId || '').toLowerCase().includes('aura-2-es') ? 'celeste' : 'luna'),
-          )
-      input.placeholder = isMelo ? 'zh / en / jp' : 'luna / thalia / orion / celeste'
+        ? String(info.defaultParams?.lang || spec.defaultValue)
+        : String(info.defaultParams?.speaker || spec.defaultValue)
+      input.placeholder = spec.placeholder
       const currentVal = input.value.trim()
-      const knownDefaults = collectKnownTtsDefaults()
-      if (!currentVal || currentVal === lastAutoTtsValue || knownDefaults.has(currentVal)) {
+      const currentLower = currentVal.toLowerCase()
+      const isAutoValue =
+        !currentVal ||
+        (lastAutoTtsValue !== '' && currentLower === lastAutoTtsValue.toLowerCase()) ||
+        autoFilledTtsValues.has(currentLower) ||
+        (lastAutoTtsValue === '' && collectKnownTtsDefaults().has(currentLower))
+      const incompatible = currentVal !== '' && !isTtsValueCompatible(currentVal, family, nextDefault)
+      if (isAutoValue || incompatible) {
         input.value = nextDefault
         lastAutoTtsValue = nextDefault
+        autoFilledTtsValues.add(nextDefault.toLowerCase())
       }
     }
 
