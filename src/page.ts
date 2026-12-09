@@ -52,13 +52,14 @@ export const PAGE_HTML = `<!doctype html>
   .hidden { display: none !important; }
 
   .notice {
-    display: flex; align-items: flex-start; justify-content: space-between; gap: var(--qb-space-3); flex-wrap: wrap;
+    display: flex; align-items: center; justify-content: space-between; gap: var(--qb-space-3); flex-wrap: wrap;
     padding: var(--qb-space-3) var(--qb-space-4); border-radius: var(--qb-radius);
     background: var(--qb-surface-muted); border: 1px solid var(--qb-border);
     font-size: var(--qb-text-sm); color: var(--qb-fg-muted);
   }
   .notice--warn { background: var(--qb-warning-bg); color: var(--qb-warning); border-color: transparent; }
   .notice--bad { background: var(--qb-danger-bg); color: var(--qb-danger); border-color: transparent; }
+  .notice--accent { background: var(--qb-surface-muted); border-color: var(--qb-accent); color: var(--qb-fg); }
 
   .stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: var(--qb-space-3); }
   .stat-tile {
@@ -84,6 +85,14 @@ export const PAGE_HTML = `<!doctype html>
   .chip:hover { color: var(--qb-fg); border-color: var(--qb-accent); }
   .chip.active { background: var(--qb-primary); color: var(--qb-on-primary); border-color: transparent; }
 
+  .segmented {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 3px; border-radius: var(--qb-radius-full);
+    background: var(--qb-surface-muted); border: 1px solid var(--qb-border);
+  }
+  .segmented .chip { height: 26px; border-color: transparent; background: transparent; }
+  .segmented .chip.active { background: var(--qb-primary); color: var(--qb-on-primary); }
+
   .form-grid { display: grid; gap: var(--qb-space-3); }
   .row-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--qb-space-3); }
   .field { display: grid; gap: 6px; }
@@ -94,7 +103,6 @@ export const PAGE_HTML = `<!doctype html>
   textarea.mono-input { font-family: var(--qb-font-mono); font-size: var(--qb-text-xs); }
 
   .actions { display: flex; align-items: center; gap: var(--qb-space-2); flex-wrap: wrap; }
-  .spacer { flex: 1; }
   .qb-btn--danger { background: var(--qb-danger-bg); color: var(--qb-danger); }
   .qb-btn--danger:hover { filter: brightness(0.96); }
   .qb-btn--sm { height: 28px; padding: 0 12px; font-size: var(--qb-text-xs); }
@@ -120,24 +128,36 @@ export const PAGE_HTML = `<!doctype html>
     padding: var(--qb-space-3); border-radius: var(--qb-radius);
     background: var(--qb-surface-muted); border: 1px solid var(--qb-border);
     display: flex; align-items: flex-start; justify-content: space-between; gap: var(--qb-space-3); flex-wrap: wrap;
+    transition: border-color var(--qb-duration) var(--qb-ease);
   }
-  .model-row.is-disabled { opacity: 0.68; }
+  .model-row.is-enabled {
+    background: var(--qb-surface); border-color: var(--qb-accent);
+  }
+  .model-row.is-deprecated { border-color: var(--qb-warning); }
   .model-info { display: grid; gap: 4px; min-width: 240px; flex: 1; }
-  .model-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .model-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .model-name { font-weight: 600; font-size: var(--qb-text-sm); }
   .model-id { font-family: var(--qb-font-mono); font-size: var(--qb-text-xs); color: var(--qb-fg-muted); word-break: break-all; }
-  .model-desc { font-size: var(--qb-text-xs); color: var(--qb-fg-muted); margin: 2px 0 0; }
+  .model-desc { font-size: var(--qb-text-xs); color: var(--qb-fg-muted); margin: 2px 0 0; line-height: 1.45; }
   .model-controls { display: flex; align-items: center; gap: var(--qb-space-2); flex-wrap: wrap; }
+  .toggle-wrap {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: var(--qb-text-xs); color: var(--qb-fg-muted); cursor: pointer; user-select: none;
+  }
 
   .catalog-toolbar {
     display: flex; align-items: center; gap: var(--qb-space-2); flex-wrap: wrap;
     margin-bottom: var(--qb-space-3);
   }
-  .catalog-toolbar .qb-input { flex: 1; min-width: 180px; }
-  .catalog-toolbar select.qb-input { flex: 0 1 180px; min-width: 140px; }
+  .catalog-toolbar .qb-input { flex: 1; min-width: 200px; }
   .check-inline {
     display: inline-flex; align-items: center; gap: 6px;
     font-size: var(--qb-text-xs); color: var(--qb-fg-muted); cursor: pointer; user-select: none;
+  }
+  .cap-checks { display: flex; align-items: center; gap: var(--qb-space-3); flex-wrap: wrap; padding: 4px 0; }
+  .section-divider {
+    font-size: var(--qb-text-xs); font-weight: 600; color: var(--qb-fg-muted);
+    margin: var(--qb-space-2) 0 0; padding-top: var(--qb-space-2); border-top: 1px dashed var(--qb-border);
   }
 
   .switch-row {
@@ -196,7 +216,7 @@ export const PAGE_HTML = `<!doctype html>
     <div class="header">
       <div class="title-group">
         <h1>Workers AI</h1>
-        <p>Cloudflare Workers AI 统一集成底座：管理对话、生图、改图、语音与向量模型，对外导出 workers-ai 服务。</p>
+        <p>Cloudflare Workers AI 统一集成底座：实时发现官方模型目录、按需启用并持久化，对外导出 workers-ai 服务。</p>
       </div>
       <div class="badges" id="headerBadges"></div>
     </div>
@@ -205,12 +225,12 @@ export const PAGE_HTML = `<!doctype html>
 
     <div class="tabs" role="tablist" aria-label="Workers AI 页面切换">
       <button type="button" class="tab-btn active" data-tab="overview">概览与测试</button>
-      <button type="button" class="tab-btn" data-tab="models">模型管理</button>
+      <button type="button" class="tab-btn" data-tab="models">模型目录</button>
       <button type="button" class="tab-btn" data-tab="settings">设置与接入</button>
     </div>
 
     <div id="saveBar" class="save-bar hidden">
-      <span class="pill pill--warn"><span class="dot"></span>有未保存的更改</span>
+      <span class="pill pill--warn"><span class="dot"></span>有未保存的更改（批量保存仅写入 1 次 KV）</span>
       <div class="actions">
         <button type="button" id="discardBtn" class="qb-btn qb-btn--sm">撤销修改</button>
         <button type="button" id="saveBtn" class="qb-btn qb-btn--primary qb-btn--sm">保存配置</button>
@@ -223,10 +243,11 @@ export const PAGE_HTML = `<!doctype html>
         <div class="card-head">
           <div>
             <h2 class="card-title">运行状态与模型概览</h2>
-            <p class="card-sub">按类别查看当前启用模型数量与默认别名。</p>
+            <p class="card-sub">按类别查看当前已启用模型数量与默认别名。</p>
           </div>
           <button type="button" id="refreshBtn" class="qb-btn qb-btn--sm">刷新状态</button>
         </div>
+        <div id="overviewEmptyBanner" class="notice notice--accent hidden" style="margin-bottom: var(--qb-space-3)"></div>
         <div class="notice" style="margin-bottom: var(--qb-space-3)">
           <span>免费额度说明：Cloudflare Workers AI 免费套餐提供每日 <strong>10,000 Neurons</strong>，全机器人各插件共用。建议高并发场景优先选用轻量模型（如 Llama 3.1 8B / FLUX.1 schnell）。</span>
           <a class="ext-link" href="https://developers.cloudflare.com/workers-ai/platform/pricing/" target="_blank" rel="noopener">查看定价文档</a>
@@ -238,7 +259,7 @@ export const PAGE_HTML = `<!doctype html>
         <div class="card-head">
           <div>
             <h2 class="card-title">在线测试台</h2>
-            <p class="card-sub">直接通过当前 Worker 的 ctx.ai 绑定测试已保存的模型配置。</p>
+            <p class="card-sub">直接通过当前 Worker 的 ctx.ai 绑定测试已启用并保存的模型配置。</p>
           </div>
         </div>
         <div class="subtabs" id="testSubtabs">
@@ -250,6 +271,7 @@ export const PAGE_HTML = `<!doctype html>
 
         <!-- Chat test -->
         <div id="test-chat" class="form-grid">
+          <div id="chatEmptyHint" class="notice hidden"></div>
           <div class="row-2">
             <div class="field">
               <label for="chatModel">对话模型</label>
@@ -269,7 +291,7 @@ export const PAGE_HTML = `<!doctype html>
             <textarea id="chatPrompt" class="qb-input" placeholder="输入对话测试内容">用一句话介绍 Cloudflare Workers AI 的核心优势。</textarea>
           </div>
           <div class="actions">
-            <button type="button" id="runChatBtn" class="qb-btn qb-btn--primary">发送测试</button>
+            <button type="button" id="runChatBtn" class="qb-btn qb-btn--primary" disabled>发送测试</button>
             <span class="qb-muted" style="font-size: var(--qb-text-xs)" id="chatStatus"></span>
           </div>
           <div id="chatResult" class="result-box hidden"></div>
@@ -277,6 +299,7 @@ export const PAGE_HTML = `<!doctype html>
 
         <!-- Image test -->
         <div id="test-image" class="form-grid hidden">
+          <div id="imageEmptyHint" class="notice hidden"></div>
           <div class="row-2">
             <div class="field">
               <label for="imageModel">生图模型</label>
@@ -296,7 +319,7 @@ export const PAGE_HTML = `<!doctype html>
             <input id="imageNegPrompt" class="qb-input" type="text" placeholder="例如：blurry, low quality, watermark" />
           </div>
           <div class="actions">
-            <button type="button" id="runImageBtn" class="qb-btn qb-btn--primary">生成图片</button>
+            <button type="button" id="runImageBtn" class="qb-btn qb-btn--primary" disabled>生成图片</button>
             <span class="qb-muted" style="font-size: var(--qb-text-xs)" id="imageStatus"></span>
           </div>
           <div id="imageResult" class="result-box hidden"></div>
@@ -304,6 +327,7 @@ export const PAGE_HTML = `<!doctype html>
 
         <!-- TTS test -->
         <div id="test-tts" class="form-grid hidden">
+          <div id="ttsEmptyHint" class="notice hidden"></div>
           <div class="row-2">
             <div class="field">
               <label for="ttsModel">语音合成模型</label>
@@ -319,7 +343,7 @@ export const PAGE_HTML = `<!doctype html>
             <textarea id="ttsText" class="qb-input">Hello, welcome to QFlareBot Workers AI text to speech.</textarea>
           </div>
           <div class="actions">
-            <button type="button" id="runTtsBtn" class="qb-btn qb-btn--primary">合成试听</button>
+            <button type="button" id="runTtsBtn" class="qb-btn qb-btn--primary" disabled>合成试听</button>
             <span class="qb-muted" style="font-size: var(--qb-text-xs)" id="ttsStatus"></span>
           </div>
           <div id="ttsResult" class="result-box hidden"></div>
@@ -327,6 +351,7 @@ export const PAGE_HTML = `<!doctype html>
 
         <!-- Embed test -->
         <div id="test-embed" class="form-grid hidden">
+          <div id="embedEmptyHint" class="notice hidden"></div>
           <div class="field">
             <label for="embedModel">向量模型</label>
             <select id="embedModel" class="qb-input"></select>
@@ -337,7 +362,7 @@ export const PAGE_HTML = `<!doctype html>
 Workers AI 提供全球边缘推理能力。</textarea>
           </div>
           <div class="actions">
-            <button type="button" id="runEmbedBtn" class="qb-btn qb-btn--primary">生成向量</button>
+            <button type="button" id="runEmbedBtn" class="qb-btn qb-btn--primary" disabled>生成向量</button>
             <span class="qb-muted" style="font-size: var(--qb-text-xs)" id="embedStatus"></span>
           </div>
           <div id="embedResult" class="result-box hidden"></div>
@@ -345,17 +370,18 @@ Workers AI 提供全球边缘推理能力。</textarea>
       </div>
     </section>
 
-    <!-- Tab 2: 模型管理 -->
+    <!-- Tab 2: 统一模型目录 -->
     <section id="tab-models" class="section hidden">
       <div class="qb-card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">模型目录与别名管理</h2>
-            <p class="card-sub">开关内置现役预设模型、指定各类别默认别名，或添加自定义 @cf/... / @hf/... 模型。</p>
+            <h2 class="card-title">Cloudflare 官方模型目录</h2>
+            <p class="card-sub">自动从 ctx.ai.models() 拉取全部官方模型，打开开关即可启用，保存后仅持久化已启用条目到 KV。</p>
           </div>
           <div class="actions">
+            <button type="button" id="fetchCatalogBtn" class="qb-btn qb-btn--sm">刷新官方目录</button>
             <button type="button" id="addCustomBtn" class="qb-btn qb-btn--primary qb-btn--sm">+ 添加自定义模型</button>
-            <button type="button" id="resetBtn" class="qb-btn qb-btn--danger qb-btn--sm">恢复默认</button>
+            <button type="button" id="resetBtn" class="qb-btn qb-btn--danger qb-btn--sm">清空配置</button>
           </div>
         </div>
 
@@ -381,16 +407,20 @@ Workers AI 提供全球边缘推理能力。</textarea>
             </div>
             <div class="field">
               <label for="edLabel">显示名称</label>
-              <input id="edLabel" class="qb-input" type="text" placeholder="例如：Llama 3.2 3B" />
+              <input id="edLabel" class="qb-input" type="text" placeholder="例如：Llama 3.3 70B" />
             </div>
           </div>
           <div class="field">
             <label for="edModelId">Workers AI 模型 ID（@cf/... 或 @hf/...）</label>
-            <input id="edModelId" class="qb-input qb-mono" type="text" placeholder="@cf/meta/llama-3.2-3b-instruct" />
+            <input id="edModelId" class="qb-input qb-mono" type="text" placeholder="@cf/meta/llama-3.3-70b-instruct-fp8-fast" />
           </div>
           <div class="field">
             <label for="edDescription">说明（可选）</label>
             <input id="edDescription" class="qb-input" type="text" placeholder="简短描述用途或特点" />
+          </div>
+          <div class="field">
+            <label>能力标签</label>
+            <div id="edCapabilities" class="cap-checks"></div>
           </div>
           <div class="field">
             <label for="edParams">默认参数 JSON（可选，例如 {"max_tokens":1024}）</label>
@@ -402,31 +432,29 @@ Workers AI 提供全球边缘推理能力。</textarea>
           </div>
         </div>
 
-        <div class="subtabs" id="catFilterBar"></div>
-        <div class="model-list" id="modelList"></div>
-      </div>
-
-      <!-- 官方实时模型目录面板 -->
-      <div class="qb-card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">Cloudflare 官方模型目录（实时拉取）</h2>
-            <p class="card-sub">通过 ctx.ai.models() 直接拉取 Cloudflare 当前线上现役模型，新模型上线后可一键加入配置草稿。</p>
-          </div>
-          <button type="button" id="fetchCatalogBtn" class="qb-btn qb-btn--primary qb-btn--sm">刷新官方模型目录</button>
+        <div id="catalogStatus" class="notice" style="margin-bottom: var(--qb-space-3)">
+          正在准备加载 Cloudflare 官方模型目录…
         </div>
+
+        <div class="subtabs" id="catFilterBar"></div>
+
         <div class="catalog-toolbar">
-          <input id="catalogSearch" class="qb-input" type="text" placeholder="搜索模型 ID 或关键词，如 llama / flux / gemma / aura" />
-          <select id="catalogCategory" class="qb-input"></select>
+          <div class="segmented" role="group" aria-label="显示范围">
+            <button type="button" id="scopeAllBtn" class="chip active" data-scope="all">全部官方模型</button>
+            <button type="button" id="scopeEnabledBtn" class="chip" data-scope="enabled">仅看已启用 (0)</button>
+          </div>
+          <input id="catalogSearch" class="qb-input" type="text" placeholder="实时筛选模型 ID、别名、名称、描述或标签（如 llama / flux / gemma / vision）" />
           <label class="check-inline">
             <input type="checkbox" id="catalogHideExp" class="toggle" />
-            <span>隐藏实验性模型</span>
+            <span>隐藏实验性 (Beta)</span>
+          </label>
+          <label class="check-inline">
+            <input type="checkbox" id="catalogShowDep" class="toggle" />
+            <span>显示已弃用</span>
           </label>
         </div>
-        <div id="catalogStatus" class="notice" style="margin-bottom: var(--qb-space-3)">
-          点击「刷新官方模型目录」即可向当前 Worker 实时拉取 Cloudflare Workers AI 最新可用模型。
-        </div>
-        <div class="model-list" id="catalogList"></div>
+
+        <div class="model-list" id="modelList"></div>
       </div>
     </section>
 
@@ -443,7 +471,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
           <div class="switch-row">
             <div>
               <div class="switch-row__title">启用 Workers AI 服务</div>
-              <div class="switch-row__desc">关闭后所有对外服务调用将返回 disabled 错误，不影响配置保存。</div>
+              <div class="switch-row__desc">关闭后所有对外服务调用将返回 disabled 错误，不影响在「模型目录」浏览与保存配置。</div>
             </div>
             <input type="checkbox" id="cfgEnabled" class="toggle" />
           </div>
@@ -451,7 +479,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
           <div class="switch-row">
             <div>
               <div class="switch-row__title">允许透传未登记的模型 ID</div>
-              <div class="switch-row__desc">开启后调用方可直接传入任意合法的 @cf/... 或 @hf/... 模型名；关闭后仅允许调用列表中已启用的别名。</div>
+              <div class="switch-row__desc">开启后调用方可直接传入任意合法的 @cf/... 或 @hf/... 模型名；关闭后仅允许调用列表中已启用的模型。</div>
             </div>
             <input type="checkbox" id="cfgAllowArbitrary" class="toggle" />
           </div>
@@ -475,7 +503,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
     </section>
   </div>
 
-  <!-- 页内确认弹窗（替代 sandbox 禁用的 window.confirm） -->
+  <!-- 页内确认弹窗（替代 sandbox 禁用的模态框） -->
   <dialog id="confirmDialog" class="confirm-dialog" aria-labelledby="confirmDialogTitle">
     <div class="confirm-dialog__body">
       <h3 id="confirmDialogTitle" class="confirm-dialog__title">确认操作</h3>
@@ -492,6 +520,19 @@ Workers AI 提供全球边缘推理能力。</textarea>
 
     const $ = (id) => document.getElementById(id)
     const CAT_ORDER = ['chat', 'image', 'image-edit', 'stt', 'tts', 'embedding']
+    const CAP_LABELS = {
+      text: '文本',
+      vision: '视觉',
+      tools: '工具调用',
+      json: 'JSON 输出',
+      reasoning: '推理',
+      image: '文生图',
+      'image-edit': '改图',
+      inpainting: '局部重绘',
+      stt: '语音识别',
+      tts: '语音合成',
+      embedding: '向量',
+    }
     const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'])
     const ALLOWED_AUDIO_MIMES = new Set([
       'audio/mpeg',
@@ -515,10 +556,23 @@ Workers AI 提供全球边缘推理能力。</textarea>
     let activeTab = 'overview'
     let activeTest = 'chat'
     let activeCategoryFilter = 'all'
+    let activeScope = 'all'
     let editingIndex = -1
-    let catalogItems = []
+    let editorAdapterManual = false
+
+    let catalogRawItems = []
+    let catalogSlots = []
+    let catalogUnmapped = []
+    let catalogSlotMap = new Map()
+    let catalogMetaByModelId = new Map()
     let catalogLoaded = false
+    let catalogLoading = false
+    let catalogError = ''
     let catalogRequestSeq = 0
+    let stateSyncSeq = 0
+    let stateMutating = false
+    let stateLoadingCount = 0
+
     let lastAutoTtsValue = ''
     const autoFilledTtsValues = new Set()
     let confirmResolver = null
@@ -555,6 +609,20 @@ Workers AI 提供全球边缘推理能力。</textarea>
         return adapter === 'edit-inpainting' ? ['image-edit', 'inpainting'] : ['image-edit']
       }
       return [category]
+    }
+
+    function inferClientDefaultParams(category, adapter, modelId) {
+      const lower = String(modelId || '').toLowerCase()
+      if (category === 'chat') return { max_tokens: 1024 }
+      if (adapter === 'image-flux') return { steps: 4 }
+      if (adapter === 'image-flux2' || adapter === 'edit-flux2') return { width: 1024, height: 1024 }
+      if (adapter === 'tts-aura') {
+        return {
+          speaker: lower.includes('aura-2-es') ? 'celeste' : 'luna',
+          encoding: 'mp3',
+        }
+      }
+      return undefined
     }
 
     function openConfirmDialog({ title, message, confirmLabel }) {
@@ -613,7 +681,24 @@ Workers AI 提供全球边缘推理能力。</textarea>
       return serverState?.categories?.[cat]?.label || cat
     }
 
+    function switchTab(tabName, categoryFilter) {
+      activeTab = tabName
+      document.querySelectorAll('.tab-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.tab === activeTab)
+      })
+      ;['overview', 'models', 'settings'].forEach((name) => {
+        $('tab-' + name).classList.toggle('hidden', name !== activeTab)
+      })
+      if (tabName === 'models' && categoryFilter) {
+        activeCategoryFilter = categoryFilter
+        activeScope = 'all'
+        $('catalogSearch').value = ''
+        renderCatalogArea()
+      }
+    }
+
     function renderHeader() {
+      if (!serverState) return
       const badges = $('headerBadges')
       const status = serverState.status
       const items = []
@@ -634,19 +719,49 @@ Workers AI 提供全球边缘推理能力。</textarea>
       const alert = $('globalAlert')
       if (!status.bound) {
         alert.className = 'notice notice--bad'
-        alert.textContent = '当前 Worker 未检测到 Workers AI 绑定（ctx.ai 为空）。请确认机器人已升级至支持 SDK v7 的 QFlareBot 版本并在部署配置中启用 AI 绑定。'
+        alert.replaceChildren(
+          el('span', {
+            textContent:
+              '当前 Worker 未检测到 Workers AI 绑定（ctx.ai 为空）。请确认机器人已升级至支持 SDK v7 的 QFlareBot 版本并在部署配置中启用 AI 绑定。',
+          }),
+        )
       } else if (serverState.corrupt) {
         alert.className = 'notice notice--warn'
-        alert.textContent = 'KV 中存储的配置存在格式损坏，当前已回退内置默认配置。重新保存配置即可修复。'
+        alert.replaceChildren(
+          el('span', {
+            textContent: 'KV 中存储的配置存在格式损坏，当前已回退为空默认配置。重新启用模型并保存即可修复。',
+          }),
+        )
       } else {
         alert.className = 'notice hidden'
-        alert.textContent = ''
+        alert.replaceChildren()
       }
     }
 
     function renderOverviewStats() {
+      if (!serverState) return
       const grid = $('statGrid')
       const status = serverState.status
+      const emptyBanner = $('overviewEmptyBanner')
+
+      if (status.totalEnabled === 0) {
+        emptyBanner.className = 'notice notice--accent'
+        emptyBanner.replaceChildren(
+          el('span', {
+            textContent: '当前尚未启用任何 Workers AI 模型。打开「模型目录」从 Cloudflare 官方实时目录挑选并启用所需模型，保存后即可在此测试或供其他插件（如 LLM 接口）调用。',
+          }),
+          el('button', {
+            type: 'button',
+            className: 'qb-btn qb-btn--primary qb-btn--sm',
+            textContent: '前往模型目录挑选模型',
+            onClick: () => switchTab('models', 'all'),
+          }),
+        )
+      } else {
+        emptyBanner.className = 'notice hidden'
+        emptyBanner.replaceChildren()
+      }
+
       const tiles = CAT_ORDER.map((cat) => {
         const count = status.enabledCount?.[cat] ?? 0
         const defAlias = status.defaults?.[cat] || '（未设默认）'
@@ -659,7 +774,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
       grid.replaceChildren(...tiles)
     }
 
-    function populateModelSelect(selectId, category) {
+    function populateModelSelect(selectId, category, emptyHintId, runBtnId) {
       const select = $(selectId)
       const prev = select.value
       const list = serverState?.modelsByCategory?.[category] || []
@@ -678,6 +793,28 @@ Workers AI 提供全球边缘推理能力。</textarea>
       } else {
         const def = list.find((m) => m.isDefault) || list[0]
         if (def) select.value = def.alias
+      }
+
+      const hintEl = $(emptyHintId)
+      const runBtn = $(runBtnId)
+      if (list.length === 0) {
+        hintEl.className = 'notice notice--warn'
+        hintEl.replaceChildren(
+          el('span', {
+            textContent: '尚未启用任何「' + catFullLabel(category) + '」模型，请先到「模型目录」启用并保存后再测试。',
+          }),
+          el('button', {
+            type: 'button',
+            className: 'qb-btn qb-btn--primary qb-btn--sm',
+            textContent: '去启用' + catLabel(category) + '模型',
+            onClick: () => switchTab('models', category),
+          }),
+        )
+        runBtn.disabled = true
+      } else {
+        hintEl.className = 'notice hidden'
+        hintEl.replaceChildren()
+        runBtn.disabled = false
       }
     }
 
@@ -732,10 +869,9 @@ Workers AI 提供全球边缘推理能力。</textarea>
 
     function collectKnownTtsDefaults() {
       const defaults = new Set(['zh', 'en', 'luna', 'celeste'])
-      const sources = [
-        ...(Array.isArray(serverState?.presets) ? serverState.presets.filter((p) => p.category === 'tts') : []),
-        ...(Array.isArray(serverState?.modelsByCategory?.tts) ? serverState.modelsByCategory.tts : []),
-      ]
+      const sources = Array.isArray(serverState?.modelsByCategory?.tts)
+        ? serverState.modelsByCategory.tts
+        : []
       for (const item of sources) {
         if (typeof item?.defaultParams?.speaker === 'string' && item.defaultParams.speaker.trim()) {
           defaults.add(item.defaultParams.speaker.trim().toLowerCase())
@@ -786,166 +922,45 @@ Workers AI 提供全球边缘推理能力。</textarea>
     }
 
     function renderTestSelectors() {
-      populateModelSelect('chatModel', 'chat')
-      populateModelSelect('imageModel', 'image')
-      populateModelSelect('ttsModel', 'tts')
-      populateModelSelect('embedModel', 'embedding')
+      populateModelSelect('chatModel', 'chat', 'chatEmptyHint', 'runChatBtn')
+      populateModelSelect('imageModel', 'image', 'imageEmptyHint', 'runImageBtn')
+      populateModelSelect('ttsModel', 'tts', 'ttsEmptyHint', 'runTtsBtn')
+      populateModelSelect('embedModel', 'embedding', 'embedEmptyHint', 'runEmbedBtn')
       syncTtsInputsForSelectedModel()
     }
 
-    function renderCatalogCategorySelect() {
-      const select = $('catalogCategory')
-      const prev = select.value || 'all'
-      const opts = [
-        el('option', { value: 'all', textContent: '全部类别' }),
-        ...CAT_ORDER.map((cat) => el('option', { value: cat, textContent: catFullLabel(cat) })),
-      ]
-      select.replaceChildren(...opts)
-      select.value = prev
-    }
+    // ---------- 统一模型目录（实时官方目录 + 仅持久化已启用） ----------
 
-    function renderCategoryFilters() {
-      const bar = $('catFilterBar')
-      const counts = { all: draft.models.length }
-      for (const cat of CAT_ORDER) {
-        counts[cat] = draft.models.filter((m) => m.category === cat).length
-      }
-      const items = [
-        el('button', {
-          type: 'button',
-          className: 'chip' + (activeCategoryFilter === 'all' ? ' active' : ''),
-          textContent: '全部 (' + counts.all + ')',
-          onClick: () => { activeCategoryFilter = 'all'; renderCategoryFilters(); renderModelList() },
-        }),
-        ...CAT_ORDER.map((cat) =>
-          el('button', {
-            type: 'button',
-            className: 'chip' + (activeCategoryFilter === cat ? ' active' : ''),
-            textContent: catLabel(cat) + ' (' + counts[cat] + ')',
-            onClick: () => { activeCategoryFilter = cat; renderCategoryFilters(); renderModelList() },
-          }),
-        ),
-      ]
-      bar.replaceChildren(...items)
-    }
-
-    function ensureCategoryDefaultValid(cat) {
-      const currentDef = draft.defaults[cat]
-      const stillValid = currentDef && draft.models.some((m) => m.category === cat && m.alias === currentDef && m.enabled)
-      if (stillValid) return
-      const fallback = draft.models.find((m) => m.category === cat && m.enabled)
-      draft.defaults[cat] = fallback ? fallback.alias : ''
-    }
-
-    function renderModelList() {
-      const container = $('modelList')
-      const rows = []
-      draft.models.forEach((m, idx) => {
-        if (activeCategoryFilter !== 'all' && m.category !== activeCategoryFilter) return
-        const isDef = draft.defaults[m.category] === m.alias && m.enabled
-
-        const toggle = el('input', {
-          type: 'checkbox',
-          className: 'toggle',
-          title: m.enabled ? '点击禁用' : '点击启用',
-        })
-        toggle.checked = Boolean(m.enabled)
-        toggle.addEventListener('change', () => {
-          m.enabled = toggle.checked
-          ensureCategoryDefaultValid(m.category)
-          recomputeDirty()
-          renderModelList()
-        })
-
-        const controls = [toggle]
-        if (m.enabled && !isDef) {
-          controls.push(
-            el('button', {
-              type: 'button',
-              className: 'qb-btn qb-btn--sm',
-              textContent: '设为默认',
-              onClick: () => {
-                draft.defaults[m.category] = m.alias
-                recomputeDirty()
-                renderModelList()
-              },
-            }),
-          )
-        }
-        controls.push(
-          el('button', {
-            type: 'button',
-            className: 'qb-btn qb-btn--sm',
-            textContent: '编辑',
-            onClick: () => openEditor(idx),
-          }),
-        )
-        if (!m.isPreset) {
-          controls.push(
-            el('button', {
-              type: 'button',
-              className: 'qb-btn qb-btn--danger qb-btn--sm',
-              textContent: '删除',
-              onClick: () => {
-                draft.models.splice(idx, 1)
-                if (editingIndex === idx) {
-                  closeEditor()
-                } else if (editingIndex > idx) {
-                  editingIndex -= 1
-                }
-                ensureCategoryDefaultValid(m.category)
-                recomputeDirty()
-                renderCategoryFilters()
-                renderModelList()
-                if (catalogLoaded) renderCatalogList()
-              },
-            }),
-          )
-        }
-
-        const badges = [
-          el('span', { className: 'model-name', textContent: m.label }),
-          el('span', { className: 'pill', textContent: catLabel(m.category) }),
-          el('span', { className: 'pill', textContent: '别名: ' + m.alias }),
-        ]
-        if (isDef) badges.push(el('span', { className: 'pill pill--accent', textContent: '默认' }))
-        if (!m.isPreset) badges.push(el('span', { className: 'pill pill--ok', textContent: '自定义' }))
-
-        const infoChildren = [
-          el('div', { className: 'model-top' }, badges),
-          el('div', { className: 'model-id', textContent: m.modelId + ' · 适配器: ' + m.adapter }),
-        ]
-        if (m.description) {
-          infoChildren.push(el('div', { className: 'model-desc', textContent: m.description }))
-        }
-
-        rows.push(
-          el('div', { className: 'model-row' + (m.enabled ? '' : ' is-disabled') }, [
-            el('div', { className: 'model-info' }, infoChildren),
-            el('div', { className: 'model-controls' }, controls),
-          ]),
-        )
-      })
-
-      if (rows.length === 0) {
-        rows.push(el('div', { className: 'notice', textContent: '当前筛选下暂无模型条目，可点击右上角添加自定义模型或从下方官方目录一键添加。' }))
-      }
-      container.replaceChildren(...rows)
-    }
-
-    function makeUniqueAlias(preferred) {
-      const base = (preferred || 'model')
+    function deriveBaseAlias(modelId) {
+      const lastSeg = String(modelId || '').split('/').pop() || 'model'
+      const cleaned = lastSeg
         .toLowerCase()
         .replace(/[^a-z0-9._:-]+/g, '-')
         .replace(/^[^a-z0-9]+/, '')
-        .slice(0, 36) || 'model'
-      const used = new Set(draft.models.map((m) => m.alias))
+        .replace(/-+$/, '')
+      return (cleaned || 'model').slice(0, 40)
+    }
+
+    function deriveSecondaryAlias(baseAlias, targetCategory) {
+      const suffix = targetCategory === 'image-edit' ? '-edit' : ('-' + targetCategory)
+      const cleanBase = deriveBaseAlias(baseAlias)
+      if (cleanBase.endsWith(suffix)) return cleanBase.slice(0, 40)
+      const maxBaseLen = Math.max(1, 40 - suffix.length)
+      const prefix = cleanBase.slice(0, maxBaseLen).replace(/-+$/, '') || 'model'
+      return (prefix + suffix).slice(0, 40)
+    }
+
+    function makeUniqueAlias(preferred) {
+      const base = deriveBaseAlias(preferred) || 'model'
+      const used = new Set((draft?.models || []).map((m) => m.alias))
       if (!used.has(base)) return base
       for (let i = 2; i < 100; i += 1) {
-        const candidate = (base + '-' + i).slice(0, 40)
+        const suffix = '-' + i
+        const prefix = base.slice(0, Math.max(1, 40 - suffix.length)).replace(/-+$/, '') || 'model'
+        const candidate = (prefix + suffix).slice(0, 40)
         if (!used.has(candidate)) return candidate
       }
-      return (base.slice(0, 32) + '-' + Date.now().toString(36)).slice(0, 40)
+      return (base.slice(0, 31).replace(/-+$/, '') + '-' + Date.now().toString(36)).slice(0, 40)
     }
 
     function inferClientAdapter(category, modelId, recommended) {
@@ -968,203 +983,696 @@ Workers AI 提供全球边缘推理能力。</textarea>
       if (category === 'tts') {
         return lower.includes('melo') ? 'tts-melotts' : 'tts-aura'
       }
+      if (category === 'embedding') {
+        return 'embedding'
+      }
       return serverState?.categories?.[category]?.defaultAdapter || 'chat'
     }
 
-    function addCatalogModelToDraft(item, targetCategory) {
-      if (!draft || !targetCategory) return
-      const exists = draft.models.some((m) => m.modelId === item.modelId && m.category === targetCategory)
-      if (exists) {
-        bridge.toast('该模型已在「' + catLabel(targetCategory) + '」配置中', 'info')
-        return
+    function rebuildCatalogIndex(rawItems) {
+      catalogRawItems = Array.isArray(rawItems) ? rawItems : []
+      const slots = []
+      const unmapped = []
+      const slotMap = new Map()
+      const metaMap = new Map()
+
+      for (const item of catalogRawItems) {
+        if (!item || typeof item.modelId !== 'string') continue
+        metaMap.set(item.modelId, item)
+
+        const primaryCat = item.category
+        if (!primaryCat) {
+          unmapped.push(item)
+          continue
+        }
+
+        const primaryAdapter = inferClientAdapter(primaryCat, item.modelId, item.recommendedAdapter)
+        const rawCaps = Array.isArray(item.capabilities) ? item.capabilities : []
+        const primaryCaps = rawCaps.filter((c) => (primaryCat === 'image' ? c !== 'image-edit' : true))
+        const primaryKey = primaryCat + ':' + item.modelId
+
+        if (!slotMap.has(primaryKey)) {
+          const slot = {
+            key: primaryKey,
+            category: primaryCat,
+            modelId: item.modelId,
+            label: String(item.name || item.modelId).slice(0, 80),
+            description: typeof item.description === 'string' ? item.description : '',
+            task: typeof item.task === 'string' ? item.task : '',
+            adapter: primaryAdapter,
+            suggestedAlias: item.suggestedAlias || deriveBaseAlias(item.modelId),
+            capabilities: primaryCaps.length > 0 ? primaryCaps : defaultCapabilitiesFor(primaryCat, primaryAdapter),
+            tags: Array.isArray(item.tags) ? item.tags : [],
+            beta: Boolean(item.beta),
+            deprecated: Boolean(item.deprecated),
+            deprecationDate: typeof item.deprecationDate === 'string' ? item.deprecationDate : '',
+            isExtra: false,
+          }
+          slots.push(slot)
+          slotMap.set(primaryKey, slot)
+        }
+
+        const extraCats = Array.isArray(item.extraCategories) ? item.extraCategories : []
+        for (const extraCat of extraCats) {
+          const extraKey = extraCat + ':' + item.modelId
+          if (slotMap.has(extraKey)) continue
+          const extraAdapter = inferClientAdapter(extraCat, item.modelId)
+          const suffixLabel = extraCat === 'image-edit' ? ' (改图)' : (' (' + catLabel(extraCat) + ')')
+          const extraSlot = {
+            key: extraKey,
+            category: extraCat,
+            modelId: item.modelId,
+            label: (String(item.name || item.modelId) + suffixLabel).slice(0, 80),
+            description: typeof item.description === 'string' ? item.description : '',
+            task: typeof item.task === 'string' ? item.task : '',
+            adapter: extraAdapter,
+            suggestedAlias: deriveSecondaryAlias(item.suggestedAlias || deriveBaseAlias(item.modelId), extraCat),
+            capabilities: defaultCapabilitiesFor(extraCat, extraAdapter),
+            tags: Array.isArray(item.tags) ? item.tags : [],
+            beta: Boolean(item.beta),
+            deprecated: Boolean(item.deprecated),
+            deprecationDate: typeof item.deprecationDate === 'string' ? item.deprecationDate : '',
+            isExtra: true,
+          }
+          slots.push(extraSlot)
+          slotMap.set(extraKey, extraSlot)
+        }
       }
+
+      const rank = (s) => (s.deprecated ? 2 : s.beta ? 1 : 0)
+      slots.sort((a, b) => {
+        const r = rank(a) - rank(b)
+        if (r !== 0) return r
+        const c = CAT_ORDER.indexOf(a.category) - CAT_ORDER.indexOf(b.category)
+        if (c !== 0) return c
+        return a.modelId.localeCompare(b.modelId)
+      })
+
+      catalogSlots = slots
+      catalogUnmapped = unmapped
+      catalogSlotMap = slotMap
+      catalogMetaByModelId = metaMap
+    }
+
+    function ensureCategoryDefaultValid(cat) {
+      if (!draft) return
+      const currentDef = draft.defaults[cat]
+      const stillValid = currentDef && draft.models.some((m) => m.category === cat && m.alias === currentDef && m.enabled)
+      if (stillValid) return
+      const fallback = draft.models.find((m) => m.category === cat && m.enabled)
+      draft.defaults[cat] = fallback ? fallback.alias : ''
+    }
+
+    function enableCatalogSlot(slot) {
+      if (!draft) return
       const limit = serverState?.limits?.maxModels || 64
       if (draft.models.length >= limit) {
-        bridge.toast('模型数量已达上限（' + limit + ' 个），请先删除不用的自定义模型', 'warning')
+        bridge.toast('已启用模型数量已达上限（' + limit + ' 个），请先关闭不用的模型', 'warning')
+        renderCatalogArea()
         return
       }
-      const isSecondary = targetCategory !== item.category
-      const baseAlias = isSecondary ? item.suggestedAlias + '-' + targetCategory : item.suggestedAlias
-      const alias = makeUniqueAlias(baseAlias)
-      const adapter = inferClientAdapter(
-        targetCategory,
-        item.modelId,
-        isSecondary ? undefined : item.recommendedAdapter,
-      )
-      const capabilities = isSecondary
-        ? defaultCapabilitiesFor(targetCategory, adapter)
-        : (Array.isArray(item.capabilities) && item.capabilities.length > 0
-            ? [...item.capabilities]
-            : defaultCapabilitiesFor(targetCategory, adapter))
-      const label = (item.name || item.modelId).slice(0, 80)
-
+      const alias = makeUniqueAlias(slot.suggestedAlias)
+      const defaultParams = inferClientDefaultParams(slot.category, slot.adapter, slot.modelId)
       draft.models.push({
         alias,
-        modelId: item.modelId,
-        category: targetCategory,
-        adapter,
-        label,
-        ...(item.description ? { description: item.description.slice(0, 200) } : {}),
-        capabilities,
+        modelId: slot.modelId,
+        category: slot.category,
+        adapter: slot.adapter,
+        label: slot.label,
+        ...(slot.description ? { description: slot.description.slice(0, 200) } : {}),
+        capabilities: [...slot.capabilities],
+        ...(defaultParams ? { defaultParams } : {}),
         enabled: true,
         isPreset: false,
       })
-      if (!draft.defaults[targetCategory]) {
-        draft.defaults[targetCategory] = alias
-      }
+      ensureCategoryDefaultValid(slot.category)
       recomputeDirty()
-      renderCategoryFilters()
-      renderModelList()
-      renderCatalogList()
-      bridge.toast('已将「' + alias + '」加入草稿，别忘了点击「保存配置」', 'success')
+      renderCatalogArea()
     }
 
-    function renderCatalogList() {
-      const container = $('catalogList')
-      if (!catalogLoaded) {
-        container.replaceChildren()
-        return
+    function disableDraftModel(draftIdx) {
+      if (!draft || draftIdx < 0 || draftIdx >= draft.models.length) return
+      const removed = draft.models[draftIdx]
+      draft.models.splice(draftIdx, 1)
+      if (editingIndex === draftIdx) {
+        closeEditor()
+      } else if (editingIndex > draftIdx) {
+        editingIndex -= 1
       }
-      if (!catalogItems.length) {
-        container.replaceChildren(
-          el('div', { className: 'notice', textContent: '当前筛选条件下未匹配到官方模型。' }),
+      ensureCategoryDefaultValid(removed.category)
+      recomputeDirty()
+      renderCatalogArea()
+    }
+
+    function countBrowseableInCategory(cat, hideExp, showDep) {
+      const enabledEntries = (draft?.models || []).filter((m) => cat === 'all' || m.category === cat)
+      if (!catalogLoaded) return enabledEntries.length
+
+      let total = 0
+      const enabledByKey = new Map()
+      for (const m of enabledEntries) {
+        const key = m.category + ':' + m.modelId
+        enabledByKey.set(key, (enabledByKey.get(key) || 0) + 1)
+        if (!catalogSlotMap.has(key)) total += 1
+      }
+
+      for (const slot of catalogSlots) {
+        if (cat !== 'all' && slot.category !== cat) continue
+        const enabledCount = enabledByKey.get(slot.key) || 0
+        if (enabledCount > 0) {
+          total += enabledCount
+        } else {
+          if (slot.deprecated && !showDep) continue
+          if (slot.beta && hideExp) continue
+          total += 1
+        }
+      }
+      return total
+    }
+
+    function renderCatalogStatus() {
+      const statusEl = $('catalogStatus')
+      if (catalogLoading) {
+        statusEl.className = 'notice'
+        statusEl.replaceChildren(
+          el('span', { textContent: '正在向 Cloudflare Workers AI 实时拉取官方模型目录…（下方已启用模型可随时管理）' }),
         )
         return
       }
+      if (catalogError) {
+        statusEl.className = 'notice notice--warn'
+        statusEl.replaceChildren(
+          el('span', { textContent: '拉取官方模型目录失败：' + catalogError + '。你仍可管理下方已启用的模型或手动添加自定义模型。' }),
+          el('button', {
+            type: 'button',
+            className: 'qb-btn qb-btn--sm',
+            textContent: '重试',
+            onClick: () => fetchOfficialCatalog(),
+          }),
+        )
+        return
+      }
+      if (catalogLoaded) {
+        const activeCount = catalogSlots.filter((s) => !s.deprecated).length
+        const depCount = catalogSlots.filter((s) => s.deprecated).length
+        const enabledDepCount = (draft?.models || []).filter((m) => {
+          const slot = catalogSlotMap.get(m.category + ':' + m.modelId)
+          const raw = catalogMetaByModelId.get(m.modelId)
+          return Boolean(slot?.deprecated || raw?.deprecated)
+        }).length
+        const summary =
+          '已同步官方目录：' +
+          activeCount +
+          ' 个现役模型条目' +
+          (depCount > 0 ? '（另有 ' + depCount + ' 个已弃用）' : '') +
+          '，当前已启用 ' +
+          (draft?.models?.length || 0) +
+          ' 个。' +
+          (enabledDepCount > 0 ? ' 注意：有 ' + enabledDepCount + ' 个已启用模型被官方标记为已弃用。' : '')
+        statusEl.className = enabledDepCount > 0 ? 'notice notice--warn' : 'notice'
+        statusEl.replaceChildren(el('span', { textContent: summary }))
+        return
+      }
+      statusEl.className = 'notice'
+      statusEl.replaceChildren(el('span', { textContent: '点击「刷新官方目录」拉取 Cloudflare Workers AI 最新模型列表。' }))
+    }
 
-      const rows = catalogItems.map((item) => {
-        const primaryCat = item.category
-        const extraCats = Array.isArray(item.extraCategories) ? item.extraCategories : []
-        const isConfiguredPrimary = primaryCat
-          ? draft.models.some((m) => m.modelId === item.modelId && m.category === primaryCat)
-          : false
+    function renderCategoryFilters() {
+      if (!draft) return
+      const bar = $('catFilterBar')
+      const hideExp = $('catalogHideExp').checked
+      const showDep = $('catalogShowDep').checked
+      const showTotals = catalogLoaded && activeScope === 'all'
 
-        const badges = [
-          el('span', { className: 'model-name', textContent: item.modelId }),
-        ]
-        if (primaryCat) {
-          badges.push(el('span', { className: 'pill', textContent: catLabel(primaryCat) }))
-        } else if (item.task) {
-          badges.push(el('span', { className: 'pill', textContent: item.task }))
-        }
-        if (item.beta) badges.push(el('span', { className: 'pill pill--warn', textContent: 'Beta' }))
-        if (item.deprecationDate) {
-          badges.push(el('span', { className: 'pill pill--warn', textContent: '计划下线: ' + item.deprecationDate }))
-        }
-        if (isConfiguredPrimary) {
-          badges.push(el('span', { className: 'pill pill--ok', textContent: '已配置' }))
-        }
-        if (Array.isArray(item.capabilities)) {
-          for (const cap of item.capabilities) {
-            if (cap === 'vision' || cap === 'tools' || cap === 'reasoning') {
-              badges.push(el('span', { className: 'pill', textContent: cap }))
-            }
-          }
-        }
+      const enabledAll = draft.models.length
+      const totalAll = showTotals ? countBrowseableInCategory('all', hideExp, showDep) : enabledAll
 
-        const infoChildren = [el('div', { className: 'model-top' }, badges)]
-        if (item.recommendedAdapter) {
-          infoChildren.push(
-            el('div', {
-              className: 'model-id',
-              textContent: '推荐适配器: ' + item.recommendedAdapter + ' · 建议别名: ' + item.suggestedAlias,
-            }),
-          )
-        }
-        if (item.description) {
-          infoChildren.push(el('div', { className: 'model-desc', textContent: item.description }))
-        }
+      const items = [
+        el('button', {
+          type: 'button',
+          className: 'chip' + (activeCategoryFilter === 'all' ? ' active' : ''),
+          textContent: showTotals ? '全部 (' + enabledAll + '/' + totalAll + ')' : '全部 (' + enabledAll + ')',
+          onClick: () => {
+            activeCategoryFilter = 'all'
+            renderCatalogArea()
+          },
+        }),
+        ...CAT_ORDER.map((cat) => {
+          const enabledCount = draft.models.filter((m) => m.category === cat).length
+          const totalCount = showTotals ? countBrowseableInCategory(cat, hideExp, showDep) : enabledCount
+          return el('button', {
+            type: 'button',
+            className: 'chip' + (activeCategoryFilter === cat ? ' active' : ''),
+            textContent: showTotals
+              ? catLabel(cat) + ' (' + enabledCount + '/' + totalCount + ')'
+              : catLabel(cat) + ' (' + enabledCount + ')',
+            onClick: () => {
+              activeCategoryFilter = cat
+              renderCatalogArea()
+            },
+          })
+        }),
+      ]
+      bar.replaceChildren(...items)
 
-        const controls = []
-        if (primaryCat) {
-          controls.push(
-            el('button', {
-              type: 'button',
-              className: 'qb-btn qb-btn--sm' + (isConfiguredPrimary ? '' : ' qb-btn--primary'),
-              disabled: isConfiguredPrimary,
-              textContent: isConfiguredPrimary ? '已在配置中' : '+ 加入草稿',
-              onClick: () => addCatalogModelToDraft(item, primaryCat),
-            }),
-          )
-          for (const extraCat of extraCats) {
-            const extraConfigured = draft.models.some(
-              (m) => m.modelId === item.modelId && m.category === extraCat,
+      const allBtn = $('scopeAllBtn')
+      const enabledBtn = $('scopeEnabledBtn')
+      allBtn.classList.toggle('active', activeScope === 'all')
+      enabledBtn.classList.toggle('active', activeScope === 'enabled')
+      allBtn.textContent = catalogLoaded
+        ? '全部官方模型 (' + countBrowseableInCategory('all', hideExp, showDep) + ')'
+        : '全部官方模型'
+      enabledBtn.textContent = '仅看已启用 (' + draft.models.length + ')'
+    }
+
+    function matchesSearchTokens(parts, tokens) {
+      if (!tokens.length) return true
+      const hay = parts.filter(Boolean).join(' ').toLowerCase()
+      return tokens.every((tok) => hay.includes(tok))
+    }
+
+    function appendCapabilityBadges(badges, caps) {
+      if (!Array.isArray(caps)) return
+      for (const cap of caps) {
+        if (cap === 'vision' || cap === 'tools' || cap === 'reasoning' || cap === 'json' || cap === 'inpainting') {
+          badges.push(el('span', { className: 'pill', textContent: CAP_LABELS[cap] || cap }))
+        }
+      }
+    }
+
+    function buildEnabledModelRow(m, draftIdx, slot, rawMeta) {
+      const isDef = draft.defaults[m.category] === m.alias && m.enabled
+      const isDeprecated = Boolean(catalogLoaded && (slot?.deprecated || rawMeta?.deprecated))
+      const deprecationDate = slot?.deprecationDate || rawMeta?.deprecationDate || ''
+      const isBeta = Boolean(slot?.beta || rawMeta?.beta)
+      const inOfficialCatalog = Boolean(slot || rawMeta)
+
+      const toggle = el('input', {
+        type: 'checkbox',
+        className: 'toggle',
+        title: '关闭后将从已启用列表移除',
+      })
+      toggle.checked = true
+      toggle.addEventListener('change', () => {
+        if (!toggle.checked) {
+          disableDraftModel(draftIdx)
+        }
+      })
+
+      const controls = [
+        el('label', { className: 'toggle-wrap' }, [toggle, '启用']),
+      ]
+      if (!isDef) {
+        controls.push(
+          el('button', {
+            type: 'button',
+            className: 'qb-btn qb-btn--sm',
+            textContent: '设为默认',
+            onClick: () => {
+              if (!draft) return
+              draft.defaults[m.category] = m.alias
+              recomputeDirty()
+              renderCatalogArea()
+            },
+          }),
+        )
+      }
+      controls.push(
+        el('button', {
+          type: 'button',
+          className: 'qb-btn qb-btn--sm',
+          textContent: '编辑',
+          onClick: () => openEditor(draftIdx),
+        }),
+      )
+
+      const badges = [
+        el('span', { className: 'model-name', textContent: m.label }),
+        el('span', { className: 'pill', textContent: catLabel(m.category) }),
+        el('span', { className: 'pill pill--ok', textContent: '已启用' }),
+        el('span', { className: 'pill', textContent: '别名: ' + m.alias }),
+      ]
+      if (isDef) badges.push(el('span', { className: 'pill pill--accent', textContent: '默认' }))
+      if (isDeprecated) {
+        badges.push(
+          el('span', {
+            className: 'pill pill--bad',
+            textContent: deprecationDate ? '官方已弃用 (' + deprecationDate + ')' : '官方已弃用',
+          }),
+        )
+      } else if (deprecationDate) {
+        badges.push(el('span', { className: 'pill pill--warn', textContent: '计划下线: ' + deprecationDate }))
+      }
+      if (isBeta) badges.push(el('span', { className: 'pill pill--warn', textContent: 'Beta' }))
+      if (catalogLoaded && !inOfficialCatalog) {
+        badges.push(el('span', { className: 'pill', textContent: '自定义 / 未在官方目录中' }))
+      }
+      appendCapabilityBadges(badges, m.capabilities)
+
+      const infoChildren = [
+        el('div', { className: 'model-top' }, badges),
+        el('div', { className: 'model-id', textContent: m.modelId + ' · 适配器: ' + m.adapter }),
+      ]
+      const desc = m.description || slot?.description || rawMeta?.description || ''
+      if (desc) {
+        infoChildren.push(el('div', { className: 'model-desc', textContent: desc }))
+      }
+
+      return el(
+        'div',
+        { className: 'model-row is-enabled' + (isDeprecated ? ' is-deprecated' : '') },
+        [
+          el('div', { className: 'model-info' }, infoChildren),
+          el('div', { className: 'model-controls' }, controls),
+        ],
+      )
+    }
+
+    function buildAvailableCatalogRow(slot) {
+      const toggle = el('input', {
+        type: 'checkbox',
+        className: 'toggle',
+        title: '开启后加入已启用草稿',
+      })
+      toggle.checked = false
+      toggle.addEventListener('change', () => {
+        if (toggle.checked) {
+          enableCatalogSlot(slot)
+        }
+      })
+
+      const badges = [
+        el('span', { className: 'model-name', textContent: slot.label }),
+        el('span', { className: 'pill', textContent: catLabel(slot.category) }),
+      ]
+      if (slot.deprecated) {
+        badges.push(
+          el('span', {
+            className: 'pill pill--bad',
+            textContent: slot.deprecationDate ? '官方已弃用 (' + slot.deprecationDate + ')' : '官方已弃用',
+          }),
+        )
+      } else if (slot.deprecationDate) {
+        badges.push(el('span', { className: 'pill pill--warn', textContent: '计划下线: ' + slot.deprecationDate }))
+      }
+      if (slot.beta) badges.push(el('span', { className: 'pill pill--warn', textContent: 'Beta' }))
+      appendCapabilityBadges(badges, slot.capabilities)
+
+      const infoChildren = [
+        el('div', { className: 'model-top' }, badges),
+        el('div', {
+          className: 'model-id',
+          textContent: slot.modelId + ' · 适配器: ' + slot.adapter + ' · 建议别名: ' + slot.suggestedAlias,
+        }),
+      ]
+      if (slot.description) {
+        infoChildren.push(el('div', { className: 'model-desc', textContent: slot.description }))
+      }
+
+      return el('div', { className: 'model-row' + (slot.deprecated ? ' is-deprecated' : '') }, [
+        el('div', { className: 'model-info' }, infoChildren),
+        el('div', { className: 'model-controls' }, [
+          el('label', { className: 'toggle-wrap' }, [toggle, '未启用']),
+        ]),
+      ])
+    }
+
+    function buildUnmappedCatalogRow(item) {
+      const isWs = item.properties?.websocket_only === 'true'
+      const badges = [
+        el('span', { className: 'model-name', textContent: item.modelId }),
+      ]
+      if (item.task) badges.push(el('span', { className: 'pill', textContent: item.task }))
+      if (item.beta) badges.push(el('span', { className: 'pill pill--warn', textContent: 'Beta' }))
+      if (item.deprecated) badges.push(el('span', { className: 'pill pill--bad', textContent: '官方已弃用' }))
+
+      const infoChildren = [el('div', { className: 'model-top' }, badges)]
+      if (item.description) {
+        infoChildren.push(el('div', { className: 'model-desc', textContent: item.description }))
+      }
+      return el('div', { className: 'model-row' }, [
+        el('div', { className: 'model-info' }, infoChildren),
+        el('div', { className: 'model-controls' }, [
+          el('span', {
+            className: 'pill' + (isWs ? ' pill--warn' : ''),
+            textContent: isWs ? '仅支持 WebSocket' : '可通过 raw() 调用',
+          }),
+        ]),
+      ])
+    }
+
+    function renderModelList() {
+      if (!draft) return
+      const container = $('modelList')
+      const searchText = $('catalogSearch').value.trim()
+      const searchTokens = searchText ? searchText.toLowerCase().split(/\\s+/).filter(Boolean) : []
+      const hideExp = $('catalogHideExp').checked
+      const showDep = $('catalogShowDep').checked
+
+      const rows = []
+
+      if (activeScope === 'enabled' || !catalogLoaded) {
+        draft.models.forEach((m, idx) => {
+          if (activeCategoryFilter !== 'all' && m.category !== activeCategoryFilter) return
+          const slot = catalogSlotMap.get(m.category + ':' + m.modelId)
+          const rawMeta = catalogMetaByModelId.get(m.modelId)
+          if (
+            !matchesSearchTokens(
+              [
+                m.alias,
+                m.modelId,
+                m.label,
+                m.description,
+                slot?.label,
+                slot?.description,
+                slot?.task,
+                rawMeta?.description,
+                rawMeta?.task,
+                m.adapter,
+                catLabel(m.category),
+                ...(m.capabilities || []),
+                ...(slot?.tags || rawMeta?.tags || []),
+              ],
+              searchTokens,
             )
-            controls.push(
-              el('button', {
-                type: 'button',
-                className: 'qb-btn qb-btn--sm',
-                disabled: extraConfigured,
-                textContent: extraConfigured ? '已加为' + catLabel(extraCat) : '+ 加为' + catLabel(extraCat),
-                onClick: () => addCatalogModelToDraft(item, extraCat),
+          ) {
+            return
+          }
+          rows.push(buildEnabledModelRow(m, idx, slot, rawMeta))
+        })
+
+        if (rows.length === 0) {
+          if (draft.models.length === 0 && catalogLoading) {
+            rows.push(
+              el('div', {
+                className: 'notice',
+                textContent: '当前尚未启用任何模型，正在加载 Cloudflare 官方目录…',
+              }),
+            )
+          } else if (draft.models.length === 0 && activeScope === 'enabled' && catalogLoaded) {
+            rows.push(
+              el('div', { className: 'notice' }, [
+                el('span', { textContent: '当前尚未启用任何模型，请切换到「全部官方模型」勾选启用。' }),
+                el('button', {
+                  type: 'button',
+                  className: 'qb-btn qb-btn--primary qb-btn--sm',
+                  textContent: '浏览全部官方模型',
+                  onClick: () => {
+                    activeScope = 'all'
+                    renderCatalogArea()
+                  },
+                }),
+              ]),
+            )
+          } else {
+            rows.push(
+              el('div', {
+                className: 'notice',
+                textContent:
+                  draft.models.length === 0
+                    ? '当前尚未启用任何模型，可点击「刷新官方目录」拉取官方模型或点击「+ 添加自定义模型」。'
+                    : '当前筛选条件下暂无已启用的模型。',
               }),
             )
           }
-        } else if (item.properties?.websocket_only === 'true') {
-          controls.push(
-            el('span', { className: 'pill pill--warn', textContent: '仅支持 WebSocket' }),
-          )
-        } else {
-          controls.push(
-            el('span', { className: 'pill', textContent: '可通过 raw() 调用' }),
-          )
         }
+        container.replaceChildren(...rows)
+        return
+      }
 
-        return el('div', { className: 'model-row' }, [
-          el('div', { className: 'model-info' }, infoChildren),
-          el('div', { className: 'model-controls' }, controls),
-        ])
+      // activeScope === 'all' && catalogLoaded
+      const enabledIndexByKey = new Map()
+      const enabledModelIds = new Set()
+      draft.models.forEach((m, idx) => {
+        enabledModelIds.add(m.modelId)
+        const key = m.category + ':' + m.modelId
+        const list = enabledIndexByKey.get(key)
+        if (list) list.push({ m, idx })
+        else enabledIndexByKey.set(key, [{ m, idx }])
       })
 
+      // 1) 自定义 / 未在官方目录中的已启用模型优先置顶展示
+      draft.models.forEach((m, idx) => {
+        if (activeCategoryFilter !== 'all' && m.category !== activeCategoryFilter) return
+        const key = m.category + ':' + m.modelId
+        if (catalogSlotMap.has(key)) return
+        const rawMeta = catalogMetaByModelId.get(m.modelId)
+        if (
+          !matchesSearchTokens(
+            [
+              m.alias,
+              m.modelId,
+              m.label,
+              m.description,
+              rawMeta?.description,
+              rawMeta?.task,
+              m.adapter,
+              catLabel(m.category),
+              ...(m.capabilities || []),
+              ...(rawMeta?.tags || []),
+            ],
+            searchTokens,
+          )
+        ) {
+          return
+        }
+        rows.push(buildEnabledModelRow(m, idx, undefined, rawMeta))
+      })
+
+      // 2) 官方目录（含 FLUX.2 等多能力拆分）与已启用状态合并
+      for (const slot of catalogSlots) {
+        if (activeCategoryFilter !== 'all' && slot.category !== activeCategoryFilter) continue
+        const matched = enabledIndexByKey.get(slot.key)
+        if (matched && matched.length > 0) {
+          for (const { m, idx } of matched) {
+            if (
+              !matchesSearchTokens(
+                [
+                  m.alias,
+                  m.modelId,
+                  m.label,
+                  m.description,
+                  m.adapter,
+                  slot.label,
+                  slot.description,
+                  slot.task,
+                  catLabel(slot.category),
+                  ...(m.capabilities || []),
+                  ...slot.tags,
+                ],
+                searchTokens,
+              )
+            ) {
+              continue
+            }
+            rows.push(buildEnabledModelRow(m, idx, slot, catalogMetaByModelId.get(slot.modelId)))
+          }
+          continue
+        }
+
+        if (slot.deprecated && !showDep) continue
+        if (slot.beta && hideExp) continue
+        if (
+          !matchesSearchTokens(
+            [
+              slot.modelId,
+              slot.label,
+              slot.suggestedAlias,
+              slot.description,
+              slot.adapter,
+              slot.task,
+              catLabel(slot.category),
+              ...slot.capabilities,
+              ...slot.tags,
+            ],
+            searchTokens,
+          )
+        ) {
+          continue
+        }
+        rows.push(buildAvailableCatalogRow(slot))
+      }
+
+      // 3) 搜索时补充展示未归入 6 大类别的官方模型（如 WebSocket-only 或 raw() 模型）
+      if (activeCategoryFilter === 'all' && searchTokens.length > 0 && catalogUnmapped.length > 0) {
+        const matchedUnmapped = catalogUnmapped.filter((item) => {
+          if (enabledModelIds.has(item.modelId)) return false
+          if (item.deprecated && !showDep) return false
+          if (item.beta && hideExp) return false
+          return matchesSearchTokens(
+            [item.modelId, item.name, item.description, item.task, ...(item.tags || [])],
+            searchTokens,
+          )
+        })
+        if (matchedUnmapped.length > 0) {
+          rows.push(
+            el('div', {
+              className: 'section-divider',
+              textContent: '其他匹配的官方模型（非 6 类适配器模型，可通过 raw() 调用或仅支持 WebSocket）',
+            }),
+          )
+          for (const item of matchedUnmapped) {
+            rows.push(buildUnmappedCatalogRow(item))
+          }
+        }
+      }
+
+      if (rows.length === 0) {
+        rows.push(
+          el('div', {
+            className: 'notice',
+            textContent: '当前筛选条件下未匹配到模型，可调整关键词或筛选项，或点击「+ 添加自定义模型」。',
+          }),
+        )
+      }
       container.replaceChildren(...rows)
     }
 
+    function renderCatalogArea() {
+      if (!draft) return
+      renderCatalogStatus()
+      renderCategoryFilters()
+      renderModelList()
+    }
+
     async function fetchOfficialCatalog() {
+      if (!draft || !serverState) {
+        bridge.toast('状态尚未加载，请先点击「刷新状态」重试', 'warning')
+        return
+      }
       const seq = ++catalogRequestSeq
       const btn = $('fetchCatalogBtn')
-      const statusEl = $('catalogStatus')
       btn.disabled = true
-      statusEl.className = 'notice'
-      statusEl.textContent = '正在向 Cloudflare Workers AI 拉取实时模型目录…'
+      catalogLoading = true
+      catalogError = ''
+      renderCatalogArea()
+
       try {
-        const params = new URLSearchParams()
-        const cat = $('catalogCategory').value
-        const search = $('catalogSearch').value.trim()
-        const hideExp = $('catalogHideExp').checked
-        if (cat && cat !== 'all') params.set('category', cat)
-        if (search) params.set('search', search)
-        if (hideExp) params.set('hideExperimental', 'true')
-        const qs = params.toString()
-        const res = await bridge.fetch('/api/catalog' + (qs ? '?' + qs : ''))
+        // 一次拉取含已弃用标记的完整目录，客户端按「显示已弃用」开关过滤，同时可标记已启用模型的弃用告警
+        const res = await bridge.fetch('/api/catalog?includeDeprecated=true')
         if (seq !== catalogRequestSeq) return
         const data = await res.json().catch(() => null)
         if (seq !== catalogRequestSeq) return
         if (!res.ok || !data || !data.ok) {
-          catalogItems = []
-          catalogLoaded = false
-          statusEl.className = 'notice notice--warn'
-          statusEl.textContent = '拉取官方模型目录失败：' + ((data && data.error) || ('HTTP ' + res.status))
-          renderCatalogList()
+          catalogError = (data && data.error) || ('HTTP ' + res.status)
           return
         }
-        catalogItems = Array.isArray(data.models) ? data.models : []
+        rebuildCatalogIndex(Array.isArray(data.models) ? data.models : [])
         catalogLoaded = true
-        statusEl.className = 'notice'
-        statusEl.textContent = '已获取 ' + catalogItems.length + ' 个现役官方模型。点击「+ 加入草稿」后别忘了保存配置。'
-        renderCatalogList()
+        catalogError = ''
       } catch (err) {
         if (seq !== catalogRequestSeq) return
-        catalogItems = []
-        catalogLoaded = false
-        statusEl.className = 'notice notice--warn'
-        statusEl.textContent = '拉取官方模型目录失败：' + (err instanceof Error ? err.message : String(err))
-        renderCatalogList()
+        catalogError = err instanceof Error ? err.message : String(err)
       } finally {
         if (seq === catalogRequestSeq) {
+          catalogLoading = false
           btn.disabled = false
+          renderCatalogArea()
         }
       }
     }
+
+    // ---------- 模型编辑器 ----------
 
     function populateEditorAdapters(category, selectedAdapter) {
       const adapters = serverState?.categories?.[category]?.adapters || ['chat']
@@ -1175,36 +1683,68 @@ Workers AI 提供全球边缘推理能力。</textarea>
       $('edAdapter').value = adapters.includes(selectedAdapter) ? selectedAdapter : adapters[0]
     }
 
+    function renderEditorCapabilities(category, selectedCaps) {
+      const container = $('edCapabilities')
+      const available =
+        serverState?.categories?.[category]?.capabilities || defaultCapabilitiesFor(category, $('edAdapter').value)
+      const selected = new Set(Array.isArray(selectedCaps) ? selectedCaps : [])
+      const items = available.map((cap) => {
+        const box = el('input', { type: 'checkbox', className: 'toggle' })
+        box.value = cap
+        box.checked = selected.has(cap)
+        return el('label', { className: 'check-inline' }, [box, CAP_LABELS[cap] || cap])
+      })
+      container.replaceChildren(...items)
+    }
+
+    function readEditorCapabilities(category, adapter) {
+      const boxes = $('edCapabilities').querySelectorAll('input[type="checkbox"]')
+      const picked = []
+      boxes.forEach((box) => {
+        if (box.checked && box.value) picked.push(box.value)
+      })
+      return picked.length > 0 ? picked : defaultCapabilitiesFor(category, adapter)
+    }
+
     function openEditor(index) {
+      if (!draft || !serverState) {
+        bridge?.toast?.('状态尚未加载，请先点击「刷新状态」重试', 'warning')
+        return
+      }
+      if (index >= 0 && index >= draft.models.length) {
+        closeEditor()
+        return
+      }
       editingIndex = index
+      editorAdapterManual = false
       $('editorError').textContent = ''
       const catSelect = $('edCategory')
       catSelect.replaceChildren(
         ...CAT_ORDER.map((cat) => el('option', { value: cat, textContent: catFullLabel(cat) })),
       )
+      catSelect.disabled = false
+      $('edModelId').disabled = false
 
       if (index >= 0) {
         const m = draft.models[index]
         $('editorTitle').textContent = '编辑模型：' + m.alias
         catSelect.value = m.category
-        catSelect.disabled = Boolean(m.isPreset)
         populateEditorAdapters(m.category, m.adapter)
+        renderEditorCapabilities(m.category, m.capabilities)
         $('edAlias').value = m.alias
         $('edLabel').value = m.label
         $('edModelId').value = m.modelId
-        $('edModelId').disabled = Boolean(m.isPreset)
         $('edDescription').value = m.description || ''
         $('edParams').value = m.defaultParams ? JSON.stringify(m.defaultParams, null, 2) : ''
       } else {
         const initCat = activeCategoryFilter !== 'all' ? activeCategoryFilter : 'chat'
         $('editorTitle').textContent = '添加自定义模型'
         catSelect.value = initCat
-        catSelect.disabled = false
         populateEditorAdapters(initCat)
+        renderEditorCapabilities(initCat, defaultCapabilitiesFor(initCat, $('edAdapter').value))
         $('edAlias').value = ''
         $('edLabel').value = ''
         $('edModelId').value = '@cf/'
-        $('edModelId').disabled = false
         $('edDescription').value = ''
         $('edParams').value = ''
       }
@@ -1213,11 +1753,13 @@ Workers AI 提供全球边缘推理能力。</textarea>
 
     function closeEditor() {
       editingIndex = -1
+      editorAdapterManual = false
       $('modelEditor').classList.add('hidden')
       $('editorError').textContent = ''
     }
 
     function applyEditor() {
+      if (!draft) return
       const category = $('edCategory').value
       const adapter = $('edAdapter').value
       const alias = $('edAlias').value.trim()
@@ -1230,8 +1772,16 @@ Workers AI 提供全球边缘推理能力。</textarea>
         $('editorError').textContent = '别名须以字母或数字开头，长度 1–40，仅含字母/数字/._:-'
         return
       }
-      if (!/^@(?:cf|hf)\\/[a-zA-Z0-9._-]+(?:\\/[a-zA-Z0-9._-]+)+$/.test(modelId)) {
-        $('editorError').textContent = '模型 ID 须以 @cf/ 或 @hf/ 开头，如 @cf/meta/llama-3.2-3b-instruct'
+      if (modelId.length > 160 || !/^@(?:cf|hf)\\/[a-zA-Z0-9._-]+(?:\\/[a-zA-Z0-9._-]+)+$/.test(modelId)) {
+        $('editorError').textContent = '模型 ID 须以 @cf/ 或 @hf/ 开头且不超过 160 字符，如 @cf/meta/llama-3.3-70b-instruct-fp8-fast'
+        return
+      }
+      if (modelId.toLowerCase() === '@cf/deepgram/flux') {
+        $('editorError').textContent = '@cf/deepgram/flux 仅支持 WebSocket 实时流式连接，不支持同步适配器调用'
+        return
+      }
+      if (label.length > 80) {
+        $('editorError').textContent = '显示名称不能超过 80 个字符'
         return
       }
       const dupIdx = draft.models.findIndex((m, idx) => m.alias === alias && idx !== editingIndex)
@@ -1248,40 +1798,45 @@ Workers AI 提供全球边缘推理能力。</textarea>
             $('editorError').textContent = '默认参数必须是 JSON 对象'
             return
           }
-          defaultParams = parsed
+          if (Object.keys(parsed).length > 0) {
+            defaultParams = parsed
+          }
         } catch {
           $('editorError').textContent = '默认参数不是合法的 JSON'
           return
         }
       }
 
+      const capabilities = readEditorCapabilities(category, adapter)
+
       if (editingIndex >= 0 && editingIndex < draft.models.length) {
         const old = draft.models[editingIndex]
         const prevAlias = old.alias
         const prevCategory = old.category
-        const categoryChanged = prevCategory !== category
-        const editAdapterChanged = category === 'image-edit' && old.adapter !== adapter
-        const nextCapabilities =
-          categoryChanged || editAdapterChanged
-            ? defaultCapabilitiesFor(category, adapter)
-            : old.capabilities
-        draft.models[editingIndex] = {
-          ...old,
+        const nextEntry = {
+          alias,
+          modelId,
           category,
           adapter,
-          alias,
           label,
-          modelId,
-          capabilities: nextCapabilities,
-          ...(description ? { description } : { description: undefined }),
-          ...(defaultParams ? { defaultParams } : { defaultParams: undefined }),
+          ...(description ? { description } : {}),
+          capabilities,
+          ...(defaultParams ? { defaultParams } : {}),
+          enabled: true,
+          isPreset: false,
         }
+        draft.models[editingIndex] = nextEntry
         if (draft.defaults[prevCategory] === prevAlias) {
           if (prevCategory === category) draft.defaults[category] = alias
           else ensureCategoryDefaultValid(prevCategory)
         }
         ensureCategoryDefaultValid(category)
       } else {
+        const limit = serverState?.limits?.maxModels || 64
+        if (draft.models.length >= limit) {
+          $('editorError').textContent = '已启用模型数量已达上限（' + limit + ' 个）'
+          return
+        }
         draft.models.push({
           alias,
           modelId,
@@ -1289,7 +1844,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
           adapter,
           label,
           ...(description ? { description } : {}),
-          capabilities: defaultCapabilitiesFor(category, adapter),
+          capabilities,
           ...(defaultParams ? { defaultParams } : {}),
           enabled: true,
           isPreset: false,
@@ -1299,13 +1854,12 @@ Workers AI 提供全球边缘推理能力。</textarea>
 
       closeEditor()
       recomputeDirty()
-      renderCategoryFilters()
-      renderModelList()
-      if (catalogLoaded) renderCatalogList()
+      renderCatalogArea()
       bridge.toast('已更新到草稿，别忘了点击「保存配置」', 'info')
     }
 
     function renderSettings() {
+      if (!draft) return
       $('cfgEnabled').checked = Boolean(draft.enabled)
       $('cfgAllowArbitrary').checked = Boolean(draft.allowArbitraryModels)
       $('cfgTimeout').value = String(draft.defaultTimeoutMs)
@@ -1344,6 +1898,9 @@ Workers AI 提供全球边缘推理能力。</textarea>
         {
           title: '2. 文生图 / 改图 / 语音合成 / 实时目录发现',
           code: [
+            '// 查询管理员在「模型目录」中已启用的模型（零运行时目录拉取开销）',
+            "const enabledChat = await wai.listModels('chat')",
+            '',
             '// 文生图（FLUX.1 schnell / FLUX.2 / Leonardo，统一返回 base64）',
             "const img = await wai.generateImage({ prompt: 'a cute fox in watercolor' })",
             '',
@@ -1353,7 +1910,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
             '// 语音合成（Deepgram Aura 2）',
             "const audio = await wai.speak({ text: 'Hello from Workers AI', speaker: 'luna', encoding: 'mp3' })",
             '',
-            '// 实时拉取官方现役模型目录（ctx.ai.models()）',
+            '// 实时拉取 Cloudflare 官方模型目录（ctx.ai.models()）',
             "const catalog = await wai.discoverModels({ category: 'chat' })",
           ].join('\\n'),
         },
@@ -1386,96 +1943,203 @@ Workers AI 提供全球边缘推理能力。</textarea>
     }
 
     function renderAll() {
+      if (!serverState || !draft) return
       renderHeader()
       renderOverviewStats()
       renderTestSelectors()
-      renderCatalogCategorySelect()
-      renderCategoryFilters()
-      renderModelList()
-      if (catalogLoaded) renderCatalogList()
+      renderCatalogArea()
       renderSettings()
     }
 
+    function setStateActionDisabled(mutating) {
+      $('saveBtn').disabled = mutating
+      $('discardBtn').disabled = mutating
+      $('resetBtn').disabled = mutating
+      $('refreshBtn').disabled = mutating || stateLoadingCount > 0
+    }
+
+    async function recoverStateAndCatalog() {
+      const ok = await loadState(false)
+      if (ok && !catalogLoaded && !catalogLoading) {
+        void fetchOfficialCatalog()
+      }
+    }
+
+    function renderStateLoadError(reason) {
+      const msg = '读取 Workers AI 状态失败：' + reason
+      const alert = $('globalAlert')
+      alert.className = 'notice notice--bad'
+      alert.replaceChildren(
+        el('span', { textContent: msg }),
+        el('button', {
+          type: 'button',
+          className: 'qb-btn qb-btn--sm',
+          textContent: '重试',
+          onClick: () => void recoverStateAndCatalog(),
+        }),
+      )
+
+      const catStatus = $('catalogStatus')
+      catStatus.className = 'notice notice--warn'
+      catStatus.replaceChildren(
+        el('span', { textContent: '尚未加载插件状态（' + reason + '），请先重新加载状态后再拉取官方模型目录。' }),
+        el('button', {
+          type: 'button',
+          className: 'qb-btn qb-btn--sm',
+          textContent: '重新加载状态',
+          onClick: () => void recoverStateAndCatalog(),
+        }),
+      )
+
+      for (const id of ['runChatBtn', 'runImageBtn', 'runTtsBtn', 'runEmbedBtn']) {
+        $(id).disabled = true
+      }
+    }
+
     async function loadState(preserveDraft = false) {
+      if (stateMutating) return false
+      const seq = ++stateSyncSeq
+      stateLoadingCount += 1
+      $('refreshBtn').disabled = true
       try {
         const res = await bridge.fetch('/api/state')
+        if (seq !== stateSyncSeq) return false
         const data = await res.json().catch(() => null)
+        if (seq !== stateSyncSeq) return false
         if (!res.ok || !data || !data.ok) {
-          bridge.toast('读取状态失败：' + ((data && data.error) || ('HTTP ' + res.status)), 'error')
-          return
+          const reason = (data && data.error) || ('HTTP ' + res.status)
+          bridge.toast('读取状态失败：' + reason, 'error')
+          if (!serverState) renderStateLoadError(reason)
+          return false
         }
         serverState = data
         savedSnapshot = JSON.stringify(data.config)
         if (!preserveDraft || !dirty) {
           draft = cloneConfig(data.config)
+          closeEditor()
           setDirtyState(false)
+        } else {
+          if (draft && data.config && typeof data.config.version === 'number') {
+            draft.version = data.config.version
+          }
+          recomputeDirty()
         }
         renderAll()
+        return true
       } catch (err) {
-        bridge.toast('读取状态失败：' + (err instanceof Error ? err.message : String(err)), 'error')
+        if (seq !== stateSyncSeq) return false
+        const reason = err instanceof Error ? err.message : String(err)
+        bridge.toast('读取状态失败：' + reason, 'error')
+        if (!serverState) renderStateLoadError(reason)
+        return false
+      } finally {
+        stateLoadingCount = Math.max(0, stateLoadingCount - 1)
+        $('refreshBtn').disabled = stateMutating || stateLoadingCount > 0
       }
     }
 
     async function saveDraft() {
-      const btn = $('saveBtn')
-      btn.disabled = true
+      if (!draft || !serverState || stateMutating) return
+      stateMutating = true
+      const seq = ++stateSyncSeq
+      setStateActionDisabled(true)
+      const submittedSnapshot = JSON.stringify(draft)
       try {
         const res = await bridge.fetch('/api/config', {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ config: draft }),
         })
+        if (seq !== stateSyncSeq) return
         const data = await res.json().catch(() => null)
+        if (seq !== stateSyncSeq) return
         if (!res.ok || !data || !data.ok) {
           bridge.toast('保存失败：' + ((data && data.error) || ('HTTP ' + res.status)), 'error')
           return
         }
-        serverState.config = data.config
-        serverState.status = data.status
-        serverState.modelsByCategory = data.modelsByCategory
-        serverState.corrupt = false
+        if (serverState) {
+          serverState.config = data.config
+          if (data.status) serverState.status = data.status
+          if (data.modelsByCategory) serverState.modelsByCategory = data.modelsByCategory
+          serverState.corrupt = false
+        }
         savedSnapshot = JSON.stringify(data.config)
-        draft = cloneConfig(data.config)
-        setDirtyState(false)
-        renderAll()
-        bridge.toast('配置已保存', 'success')
+        if (draft && JSON.stringify(draft) === submittedSnapshot) {
+          draft = cloneConfig(data.config)
+          closeEditor()
+          setDirtyState(false)
+          renderAll()
+          bridge.toast('配置已保存', 'success')
+        } else {
+          if (draft && data.config && typeof data.config.version === 'number') {
+            draft.version = data.config.version
+          }
+          if (editingIndex >= 0 && (!draft || editingIndex >= draft.models.length)) {
+            closeEditor()
+          }
+          recomputeDirty()
+          if (dirty) {
+            renderAll()
+            bridge.toast('配置已保存（保存期间有新修改尚未保存）', 'warning')
+          } else {
+            draft = cloneConfig(data.config)
+            closeEditor()
+            setDirtyState(false)
+            renderAll()
+            bridge.toast('配置已保存', 'success')
+          }
+        }
       } catch (err) {
+        if (seq !== stateSyncSeq) return
         bridge.toast('保存失败：' + (err instanceof Error ? err.message : String(err)), 'error')
       } finally {
-        btn.disabled = false
+        stateMutating = false
+        setStateActionDisabled(false)
       }
     }
 
     async function resetToDefault() {
+      if (!serverState) {
+        bridge.toast('状态尚未加载，请先点击「刷新状态」重试', 'warning')
+        return
+      }
+      if (stateMutating) return
       const confirmed = await openConfirmDialog({
-        title: '恢复默认配置',
-        message: '确认恢复为内置默认配置？所有自定义模型、别名修改与全局设置将被清空。',
-        confirmLabel: '确认恢复',
+        title: '清空配置并恢复默认',
+        message: '确认清空所有已启用的模型、别名与全局设置，恢复为空默认状态？清空后可随时在模型目录重新启用。',
+        confirmLabel: '确认清空',
       })
-      if (!confirmed) return
-      const btn = $('resetBtn')
-      btn.disabled = true
+      if (!confirmed || !serverState || stateMutating) return
+      stateMutating = true
+      const seq = ++stateSyncSeq
+      setStateActionDisabled(true)
       try {
         const res = await bridge.fetch('/api/config/reset', { method: 'POST' })
+        if (seq !== stateSyncSeq) return
         const data = await res.json().catch(() => null)
+        if (seq !== stateSyncSeq) return
         if (!res.ok || !data || !data.ok) {
-          bridge.toast('恢复默认失败：' + ((data && data.error) || ('HTTP ' + res.status)), 'error')
+          bridge.toast('清空配置失败：' + ((data && data.error) || ('HTTP ' + res.status)), 'error')
           return
         }
-        serverState.config = data.config
-        serverState.status = data.status
-        serverState.modelsByCategory = data.modelsByCategory
-        serverState.corrupt = false
+        if (serverState) {
+          serverState.config = data.config
+          if (data.status) serverState.status = data.status
+          if (data.modelsByCategory) serverState.modelsByCategory = data.modelsByCategory
+          serverState.corrupt = false
+        }
         savedSnapshot = JSON.stringify(data.config)
         draft = cloneConfig(data.config)
         setDirtyState(false)
         closeEditor()
         renderAll()
-        bridge.toast('已恢复默认配置', 'success')
+        bridge.toast('已清空配置并恢复默认', 'success')
       } catch (err) {
-        bridge.toast('恢复默认失败：' + (err instanceof Error ? err.message : String(err)), 'error')
+        if (seq !== stateSyncSeq) return
+        bridge.toast('清空配置失败：' + (err instanceof Error ? err.message : String(err)), 'error')
       } finally {
-        btn.disabled = false
+        stateMutating = false
+        setStateActionDisabled(false)
       }
     }
 
@@ -1517,7 +2181,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
       } catch (err) {
         status.textContent = '失败：' + (err instanceof Error ? err.message : String(err))
       } finally {
-        btn.disabled = false
+        btn.disabled = (serverState?.modelsByCategory?.chat || []).length === 0
       }
     }
 
@@ -1570,7 +2234,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
       } catch (err) {
         status.textContent = '失败：' + (err instanceof Error ? err.message : String(err))
       } finally {
-        btn.disabled = false
+        btn.disabled = (serverState?.modelsByCategory?.image || []).length === 0
       }
     }
 
@@ -1626,7 +2290,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
       } catch (err) {
         status.textContent = '失败：' + (err instanceof Error ? err.message : String(err))
       } finally {
-        btn.disabled = false
+        btn.disabled = (serverState?.modelsByCategory?.tts || []).length === 0
       }
     }
 
@@ -1667,18 +2331,14 @@ Workers AI 提供全球边缘推理能力。</textarea>
       } catch (err) {
         status.textContent = '失败：' + (err instanceof Error ? err.message : String(err))
       } finally {
-        btn.disabled = false
+        btn.disabled = (serverState?.modelsByCategory?.embedding || []).length === 0
       }
     }
 
     function bindEvents() {
       document.querySelectorAll('.tab-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
-          activeTab = btn.dataset.tab
-          document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn))
-          ;['overview', 'models', 'settings'].forEach((name) => {
-            $('tab-' + name).classList.toggle('hidden', name !== activeTab)
-          })
+          switchTab(btn.dataset.tab)
         })
       })
 
@@ -1709,10 +2369,15 @@ Workers AI 提供全球边缘推理能力。</textarea>
         if (ev.target === $('confirmDialog')) finishConfirmDialog(false)
       })
 
-      $('refreshBtn').addEventListener('click', () => loadState(true))
+      $('refreshBtn').addEventListener('click', async () => {
+        const loaded = await loadState(true)
+        if (loaded && !catalogLoaded && !catalogLoading) {
+          void fetchOfficialCatalog()
+        }
+      })
       $('saveBtn').addEventListener('click', saveDraft)
       $('discardBtn').addEventListener('click', () => {
-        if (!serverState) return
+        if (!serverState || stateMutating) return
         draft = cloneConfig(serverState.config)
         closeEditor()
         setDirtyState(false)
@@ -1724,33 +2389,62 @@ Workers AI 提供全球边缘推理能力。</textarea>
       $('addCustomBtn').addEventListener('click', () => openEditor(-1))
       $('closeEditorBtn').addEventListener('click', closeEditor)
       $('applyEditorBtn').addEventListener('click', applyEditor)
-      $('edCategory').addEventListener('change', () => populateEditorAdapters($('edCategory').value))
-
-      $('fetchCatalogBtn').addEventListener('click', fetchOfficialCatalog)
-      $('catalogCategory').addEventListener('change', () => {
-        if (catalogLoaded) fetchOfficialCatalog()
+      $('edCategory').addEventListener('change', () => {
+        const cat = $('edCategory').value
+        editorAdapterManual = false
+        const inferred = inferClientAdapter(cat, $('edModelId').value)
+        populateEditorAdapters(cat, inferred)
+        renderEditorCapabilities(cat, defaultCapabilitiesFor(cat, $('edAdapter').value))
       })
-      $('catalogHideExp').addEventListener('change', () => {
-        if (catalogLoaded) fetchOfficialCatalog()
-      })
-      $('catalogSearch').addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') {
-          ev.preventDefault()
-          fetchOfficialCatalog()
+      $('edAdapter').addEventListener('change', () => {
+        editorAdapterManual = true
+        const cat = $('edCategory').value
+        if (cat === 'image-edit') {
+          renderEditorCapabilities(cat, defaultCapabilitiesFor(cat, $('edAdapter').value))
         }
       })
+      $('edModelId').addEventListener('input', () => {
+        if (editingIndex >= 0 || editorAdapterManual) return
+        const cat = $('edCategory').value
+        const inferred = inferClientAdapter(cat, $('edModelId').value)
+        if ($('edAdapter').value !== inferred) {
+          populateEditorAdapters(cat, inferred)
+          if (cat === 'image-edit') {
+            renderEditorCapabilities(cat, defaultCapabilitiesFor(cat, inferred))
+          }
+        }
+      })
+
+      $('fetchCatalogBtn').addEventListener('click', fetchOfficialCatalog)
+      $('scopeAllBtn').addEventListener('click', () => {
+        activeScope = 'all'
+        renderCatalogArea()
+      })
+      $('scopeEnabledBtn').addEventListener('click', () => {
+        activeScope = 'enabled'
+        renderCatalogArea()
+      })
+      $('catalogSearch').addEventListener('input', () => {
+        if (!draft) return
+        renderModelList()
+      })
+      $('catalogHideExp').addEventListener('change', () => renderCatalogArea())
+      $('catalogShowDep').addEventListener('change', () => renderCatalogArea())
 
       $('ttsModel').addEventListener('change', syncTtsInputsForSelectedModel)
 
       $('cfgEnabled').addEventListener('change', () => {
+        if (!draft) return
         draft.enabled = $('cfgEnabled').checked
         recomputeDirty()
       })
       $('cfgAllowArbitrary').addEventListener('change', () => {
+        if (!draft) return
         draft.allowArbitraryModels = $('cfgAllowArbitrary').checked
         recomputeDirty()
       })
       $('cfgTimeout').addEventListener('input', () => {
+        if (!draft) return
         const val = Number($('cfgTimeout').value)
         if (Number.isFinite(val)) {
           draft.defaultTimeoutMs = Math.round(val)
@@ -1770,7 +2464,10 @@ Workers AI 提供全球边缘推理能力。</textarea>
       bridge.setDirty?.(false)
       bindEvents()
       renderSnippets()
-      await loadState(false)
+      const loaded = await loadState(false)
+      if (loaded) {
+        void fetchOfficialCatalog()
+      }
     })
   </script>
 </body>

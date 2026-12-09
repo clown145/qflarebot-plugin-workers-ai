@@ -19,7 +19,7 @@ import {
   type WorkersAIModelInfo,
 } from './contract.js'
 import { PAGE_HTML } from './page.js'
-import { ADAPTER_LABELS, CATEGORY_META, MODEL_PRESETS } from './presets.js'
+import { ADAPTER_LABELS, CATEGORY_META } from './presets.js'
 import {
   buildStatusFromConfig,
   createWorkersAIService,
@@ -163,7 +163,7 @@ function extractConfigDraft(body: Record<string, unknown>): StoredConfig {
       throw new RouteHttpError(400, `第 ${i + 1} 个模型项必须是对象`)
     }
   }
-  return normalizeConfig(candidate)
+  return normalizeConfig(candidate, { repairDefaults: false })
 }
 
 export function createRoutes(options: WorkersAIServiceOptions = {}): Route[] {
@@ -195,7 +195,6 @@ export function createRoutes(options: WorkersAIServiceOptions = {}): Route[] {
           config: loaded.config,
           stored: loaded.stored,
           corrupt: loaded.corrupt,
-          presets: MODEL_PRESETS,
           categories: CATEGORY_META,
           adapters: ADAPTER_LABELS,
           limits: CONFIG_LIMITS,

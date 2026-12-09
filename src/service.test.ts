@@ -1,10 +1,129 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createMockContext } from '@qqbot/sdk/testing'
 import { uint8ArrayToBase64 } from './binary.js'
-import { createDefaultConfig, saveConfig } from './config.js'
+import {
+  ALIAS_PATTERN,
+  createDefaultConfig,
+  saveConfig,
+  type StoredConfig,
+  type StoredModelEntry,
+} from './config.js'
 import { WorkersAIError } from './contract.js'
 import plugin from './index.js'
-import { createWorkersAIService } from './service.js'
+import { createWorkersAIService, deriveSuggestedAlias } from './service.js'
+
+const BASE_TEST_MODELS: StoredModelEntry[] = [
+  {
+    alias: 'llama-3.3-70b',
+    modelId: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    category: 'chat',
+    adapter: 'chat',
+    label: 'Llama 3.3 70B FP8 Fast',
+    capabilities: ['text', 'tools', 'json'],
+    defaultParams: { max_tokens: 1024 },
+    enabled: true,
+    isPreset: false,
+  },
+  {
+    alias: 'gemma-4-26b',
+    modelId: '@cf/google/gemma-4-26b-a4b-it',
+    category: 'chat',
+    adapter: 'chat',
+    label: 'Gemma 4 26B A4B IT',
+    capabilities: ['text', 'vision', 'tools', 'json', 'reasoning'],
+    defaultParams: { max_tokens: 1024 },
+    enabled: true,
+    isPreset: false,
+  },
+  {
+    alias: 'flux-schnell',
+    modelId: '@cf/black-forest-labs/flux-1-schnell',
+    category: 'image',
+    adapter: 'image-flux',
+    label: 'FLUX.1 [schnell]',
+    capabilities: ['image'],
+    defaultParams: { steps: 4 },
+    enabled: true,
+    isPreset: false,
+  },
+  {
+    alias: 'flux-2-klein',
+    modelId: '@cf/black-forest-labs/flux-2-klein-9b',
+    category: 'image',
+    adapter: 'image-flux2',
+    label: 'FLUX.2 [klein] 9B',
+    capabilities: ['image'],
+    defaultParams: { width: 1024, height: 1024 },
+    enabled: true,
+    isPreset: false,
+  },
+  {
+    alias: 'flux-2-klein-edit',
+    modelId: '@cf/black-forest-labs/flux-2-klein-9b',
+    category: 'image-edit',
+    adapter: 'edit-flux2',
+    label: 'FLUX.2 [klein] 9B 改图',
+    capabilities: ['image-edit'],
+    defaultParams: { width: 1024, height: 1024 },
+    enabled: true,
+    isPreset: false,
+  },
+  {
+    alias: 'whisper-turbo',
+    modelId: '@cf/openai/whisper-large-v3-turbo',
+    category: 'stt',
+    adapter: 'stt-whisper-b64',
+    label: 'Whisper Large v3 Turbo',
+    capabilities: ['stt'],
+    enabled: true,
+    isPreset: false,
+  },
+  {
+    alias: 'aura-2-en',
+    modelId: '@cf/deepgram/aura-2-en',
+    category: 'tts',
+    adapter: 'tts-aura',
+    label: 'Deepgram Aura 2 (EN)',
+    capabilities: ['tts'],
+    defaultParams: { speaker: 'luna', encoding: 'mp3' },
+    enabled: true,
+    isPreset: false,
+  },
+  {
+    alias: 'bge-m3',
+    modelId: '@cf/baai/bge-m3',
+    category: 'embedding',
+    adapter: 'embedding',
+    label: 'BGE-M3',
+    capabilities: ['embedding'],
+    enabled: true,
+    isPreset: false,
+  },
+]
+
+function buildSeededConfig(extraModels: StoredModelEntry[] = [], overrides: Partial<StoredConfig> = {}): StoredConfig {
+  const cfg = createDefaultConfig()
+  cfg.models = [...structuredClone(BASE_TEST_MODELS), ...extraModels]
+  cfg.defaults = {
+    chat: 'llama-3.3-70b',
+    image: 'flux-schnell',
+    'image-edit': 'flux-2-klein-edit',
+    stt: 'whisper-turbo',
+    tts: 'aura-2-en',
+    embedding: 'bge-m3',
+  }
+  return { ...cfg, ...overrides }
+}
+
+async function createSeededContext(
+  ai?: Ai,
+  extraModels: StoredModelEntry[] = [],
+  overrides: Partial<StoredConfig> = {},
+) {
+  const ctx = createMockContext(plugin, ai ? { ai } : undefined)
+  await saveConfig(ctx, buildSeededConfig(extraModels, overrides))
+  return ctx
+}
 
 function mockAi(
   runImpl: (model: string, input: Record<string, unknown>, opts?: AiOptions) => unknown | Promise<unknown>,
@@ -29,7 +148,7 @@ describe('WorkersAIService', () => {
         tool_calls: [{ name: 'get_weather', arguments: { city: 'Shanghai' } }],
         usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
       }))
-      const ctx = createMockContext(plugin, { ai })
+      const ctx = await createSeededContext(ai)
       const service = createWorkersAIService(ctx)
 
       const toolParamSchema = { type: 'object', properties: { city: { type: 'string' } } }
@@ -105,7 +224,7 @@ describe('WorkersAIService', () => {
         ],
         usage: { prompt_tokens: 30, completion_tokens: 15, total_tokens: 45 },
       }))
-      const ctx = createMockContext(plugin, { ai })
+      const ctx = await createSeededContext(ai)
       const service = createWorkersAIService(ctx)
 
       const res = await service.chat({
@@ -129,7 +248,7 @@ describe('WorkersAIService', () => {
         new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } }),
       )
       const { ai, run } = mockAi(() => ({ response: '这是一只猫' }))
-      const ctx = createMockContext(plugin, { ai })
+      const ctx = await createSeededContext(ai)
       const service = createWorkersAIService(ctx, { fetchImpl: mockFetch })
 
       const res = await service.chat({
@@ -209,7 +328,7 @@ describe('WorkersAIService', () => {
         }
         return { response: 'ok' }
       })
-      const ctx = createMockContext(plugin, { ai })
+      const ctx = await createSeededContext(ai)
       const service = createWorkersAIService(ctx)
 
       // Uppercase DATA: URI and whitespace-only url falling through to part.data
@@ -334,7 +453,7 @@ describe('WorkersAIService', () => {
       const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
       const b64 = uint8ArrayToBase64(jpegBytes)
       const { ai, run } = mockAi(() => ({ image: b64 }))
-      const ctx = createMockContext(plugin, { ai })
+      const ctx = await createSeededContext(ai)
       const service = createWorkersAIService(ctx)
 
       const res = await service.generateImage({
@@ -366,7 +485,7 @@ describe('WorkersAIService', () => {
         parsedForm = await new Response(mp.body, { headers: { 'content-type': mp.contentType } }).formData()
         return { image: uint8ArrayToBase64(pngBytes) }
       })
-      const ctx = createMockContext(plugin, { ai })
+      const ctx = await createSeededContext(ai)
       const service = createWorkersAIService(ctx)
 
       const res = await service.generateImage({
@@ -404,21 +523,40 @@ describe('WorkersAIService', () => {
           },
         })
       })
-      const ctx = createMockContext(plugin, { ai })
-      const cfg = createDefaultConfig()
-      cfg.models.find((m) => m.alias === 'phoenix-1.0')!.enabled = true
-      cfg.models.find((m) => m.alias === 'lucid-origin')!.enabled = true
-      cfg.models.push({
-        alias: 'custom-sdxl',
-        modelId: '@cf/lykon/dreamshaper-8-lcm',
-        category: 'image',
-        adapter: 'image-sdxl',
-        label: 'Dreamshaper',
-        capabilities: ['image'],
-        enabled: true,
-        isPreset: false,
-      })
-      await saveConfig(ctx, cfg)
+      const ctx = await createSeededContext(ai, [
+        {
+          alias: 'phoenix-1.0',
+          modelId: '@cf/leonardo/phoenix-1.0',
+          category: 'image',
+          adapter: 'image-sdxl',
+          label: 'Leonardo Phoenix 1.0',
+          capabilities: ['image'],
+          defaultParams: { num_steps: 20, guidance: 2 },
+          enabled: true,
+          isPreset: false,
+        },
+        {
+          alias: 'lucid-origin',
+          modelId: '@cf/leonardo/lucid-origin',
+          category: 'image',
+          adapter: 'image-sdxl',
+          label: 'Leonardo Lucid Origin',
+          capabilities: ['image'],
+          defaultParams: { num_steps: 20, guidance: 4.5 },
+          enabled: true,
+          isPreset: false,
+        },
+        {
+          alias: 'custom-sdxl',
+          modelId: '@cf/lykon/dreamshaper-8-lcm',
+          category: 'image',
+          adapter: 'image-sdxl',
+          label: 'Dreamshaper',
+          capabilities: ['image'],
+          enabled: true,
+          isPreset: false,
+        },
+      ])
       const service = createWorkersAIService(ctx)
 
       // 1) phoenix-1.0: returnRawResponse: true, num_steps [1, 50], supports negative_prompt
@@ -493,7 +631,7 @@ describe('WorkersAIService', () => {
         parsedForm = await new Response(mp.body, { headers: { 'content-type': mp.contentType } }).formData()
         return { image: uint8ArrayToBase64(outputPng) }
       })
-      const ctx = createMockContext(plugin, { ai })
+      const ctx = await createSeededContext(ai)
       const service = createWorkersAIService(ctx)
 
       const res = await service.editImage({
@@ -541,10 +679,19 @@ describe('WorkersAIService', () => {
         parsedForm = await new Response(mp.body, { headers: { 'content-type': mp.contentType } }).formData()
         return { image: uint8ArrayToBase64(inputPng) }
       })
-      const ctx = createMockContext(plugin, { ai })
-      const cfg = createDefaultConfig()
-      cfg.models.find((m) => m.alias === 'flux-2-dev-edit')!.enabled = true
-      await saveConfig(ctx, cfg)
+      const ctx = await createSeededContext(ai, [
+        {
+          alias: 'flux-2-dev-edit',
+          modelId: '@cf/black-forest-labs/flux-2-dev',
+          category: 'image-edit',
+          adapter: 'edit-flux2',
+          label: 'FLUX.2 [dev] 改图',
+          capabilities: ['image-edit'],
+          defaultParams: { width: 1024, height: 1024, steps: 20 },
+          enabled: true,
+          isPreset: false,
+        },
+      ])
       const service = createWorkersAIService(ctx)
 
       await service.editImage({
@@ -649,11 +796,28 @@ describe('WorkersAIService', () => {
         }
         return { text: 'hello world', word_count: 2 }
       })
-      const ctx = createMockContext(plugin, { ai })
-      const cfg = createDefaultConfig()
-      cfg.models.find((m) => m.alias === 'whisper')!.enabled = true
-      cfg.models.find((m) => m.alias === 'nova-3')!.enabled = true
-      await saveConfig(ctx, cfg)
+      const ctx = await createSeededContext(ai, [
+        {
+          alias: 'whisper',
+          modelId: '@cf/openai/whisper',
+          category: 'stt',
+          adapter: 'stt-whisper-bytes',
+          label: 'Whisper',
+          capabilities: ['stt'],
+          enabled: true,
+          isPreset: false,
+        },
+        {
+          alias: 'nova-3',
+          modelId: '@cf/deepgram/nova-3',
+          category: 'stt',
+          adapter: 'stt-deepgram',
+          label: 'Deepgram Nova 3',
+          capabilities: ['stt'],
+          enabled: true,
+          isPreset: false,
+        },
+      ])
       const service = createWorkersAIService(ctx)
 
       const turboRes = await service.transcribe({
@@ -703,12 +867,19 @@ describe('WorkersAIService', () => {
       // Deepgram Nova 3 deletes inherited detect_language when language is explicitly set,
       // and returns { text: '' } cleanly on silent audio (empty channels / alternatives)
       const { ai: silentAi, run: silentRun } = mockAi(() => ({ results: { channels: [] } }))
-      const silentCtx = createMockContext(plugin, { ai: silentAi })
-      const silentCfg = createDefaultConfig()
-      const novaEntry = silentCfg.models.find((m) => m.alias === 'nova-3')!
-      novaEntry.enabled = true
-      novaEntry.defaultParams = { detect_language: true }
-      await saveConfig(silentCtx, silentCfg)
+      const silentCtx = await createSeededContext(silentAi, [
+        {
+          alias: 'nova-3',
+          modelId: '@cf/deepgram/nova-3',
+          category: 'stt',
+          adapter: 'stt-deepgram',
+          label: 'Deepgram Nova 3',
+          capabilities: ['stt'],
+          defaultParams: { detect_language: true },
+          enabled: true,
+          isPreset: false,
+        },
+      ])
       const silentSvc = createWorkersAIService(silentCtx)
 
       const silentRes = await silentSvc.transcribe({ model: 'nova-3', audio: audioBytes, language: 'zh' })
@@ -745,9 +916,7 @@ describe('WorkersAIService', () => {
         }
         return new Response(mp3Bytes, { status: 200, headers: { 'content-type': 'audio/mpeg' } })
       })
-      const ctx = createMockContext(plugin, { ai })
-      const cfg = createDefaultConfig()
-      cfg.models.push(
+      const ctx = await createSeededContext(ai, [
         {
           alias: 'aura-wav-default',
           modelId: '@cf/deepgram/aura-2-en',
@@ -780,8 +949,7 @@ describe('WorkersAIService', () => {
           enabled: true,
           isPreset: false,
         },
-      )
-      await saveConfig(ctx, cfg)
+      ])
       const service = createWorkersAIService(ctx)
 
       const mp3Res = await service.speak({ text: 'Hello world', speaker: 'thalia' })
@@ -897,7 +1065,7 @@ describe('WorkersAIService', () => {
       ]
 
       const { ai, models } = mockAi(() => ({}), () => ({ result: page1 }))
-      const ctx = createMockContext(plugin, { ai })
+      const ctx = await createSeededContext(ai)
       const service = createWorkersAIService(ctx)
 
       // Default filters out past-deprecated melotts
@@ -909,18 +1077,33 @@ describe('WorkersAIService', () => {
         '@cf/deepgram/aura-2-en',
       ])
       expect(all[0]!.capabilities).toEqual(expect.arrayContaining(['text', 'tools', 'vision', 'reasoning']))
+      expect(all[0]!.suggestedAlias).toBe('gemma-4-26b-a4b-it')
+      expect(ALIAS_PATTERN.test(all[0]!.suggestedAlias)).toBe(true)
       expect(all[1]!.category).toBe('image')
       expect(all[1]!.extraCategories).toEqual(['image-edit'])
       expect(all[1]!.recommendedAdapter).toBe('image-flux2')
+      expect(all[1]!.suggestedAlias).toBe('flux-2-klein-9b')
+      expect(all[1]!.configured).toBe(true)
       expect(all[2]!.beta).toBe(true)
       expect(all[2]!.configured).toBe(true)
 
-      // Filtering by image-edit surfaces flux-2-klein-9b with edit-flux2 adapter!
+      // Filtering by image-edit surfaces flux-2-klein-9b with edit-flux2 adapter and -edit suggestedAlias!
       const editModels = await service.discoverModels({ category: 'image-edit' })
       expect(editModels).toHaveLength(1)
       expect(editModels[0]!.modelId).toBe('@cf/black-forest-labs/flux-2-klein-9b')
       expect(editModels[0]!.category).toBe('image-edit')
       expect(editModels[0]!.recommendedAdapter).toBe('edit-flux2')
+      expect(editModels[0]!.suggestedAlias).toBe('flux-2-klein-9b-edit')
+      expect(editModels[0]!.configured).toBe(true)
+
+      // Fresh empty config AND config.enabled === false still allow discoverModels, with configured: false
+      const disabledEmptyCtx = createMockContext(plugin, { ai })
+      const disabledEmptyCfg = createDefaultConfig()
+      disabledEmptyCfg.enabled = false
+      await saveConfig(disabledEmptyCtx, disabledEmptyCfg)
+      const disabledDiscovered = await createWorkersAIService(disabledEmptyCtx).discoverModels()
+      expect(disabledDiscovered).toHaveLength(3)
+      expect(disabledDiscovered.every((item) => item.configured === false)).toBe(true)
 
       // includeDeprecated=true returns retired model flagged deprecated: true
       const withDep = await service.discoverModels({ includeDeprecated: true })
@@ -929,7 +1112,7 @@ describe('WorkersAIService', () => {
       expect(melo?.deprecationDate).toBe('2025-01-01')
 
       // Multi-token whitespace search, structured properties JSON.stringify, gemma-4 reasoning detection,
-      // and @cf/deepgram/flux marked WebSocket-only unsupported (never stt-whisper-bytes)
+      // long modelId suggestedAlias truncation, and @cf/deepgram/flux marked WebSocket-only unsupported
       const richRows = [
         {
           id: 'g4',
@@ -947,6 +1130,24 @@ describe('WorkersAIService', () => {
           source: 1,
           name: '@cf/black-forest-labs/flux-2-klein-9b',
           description: 'Fast image generator',
+          task: { id: 't2', name: 'Text-to-Image', description: '' },
+          tags: [],
+          properties: [],
+        },
+        {
+          id: 'long-flux2',
+          source: 1,
+          name: '@cf/black-forest-labs/flux-2-ultra-extremely-long-experimental-model-name-v99',
+          description: 'Long name dual model',
+          task: { id: 't2', name: 'Text-to-Image', description: '' },
+          tags: [],
+          properties: [],
+        },
+        {
+          id: 'long-flux2-edit-ended',
+          source: 1,
+          name: '@cf/black-forest-labs/flux-2-ultra-extremely-long-experimental-model-edit',
+          description: 'Long name already ending with -edit',
           task: { id: 't2', name: 'Text-to-Image', description: '' },
           tags: [],
           properties: [],
@@ -970,6 +1171,45 @@ describe('WorkersAIService', () => {
       expect(gemmaItem.properties['price']).toBe('[{"currency":"USD","price":0.011}]')
       expect(gemmaItem.properties['price']).not.toContain('[object Object]')
 
+      const longEditItems = await richSvc.discoverModels({ category: 'image-edit' })
+      const longEdit = longEditItems.find((m) => m.id === 'long-flux2')!
+      expect(longEdit.suggestedAlias.endsWith('-edit')).toBe(true)
+      expect(longEdit.suggestedAlias.length).toBeLessThanOrEqual(40)
+      expect(ALIAS_PATTERN.test(longEdit.suggestedAlias)).toBe(true)
+
+      const longAlreadyEdit = longEditItems.find((m) => m.id === 'long-flux2-edit-ended')!
+      expect(longAlreadyEdit.suggestedAlias.endsWith('-edit')).toBe(true)
+      expect(longAlreadyEdit.suggestedAlias.length).toBeLessThanOrEqual(40)
+      expect(ALIAS_PATTERN.test(longAlreadyEdit.suggestedAlias)).toBe(true)
+
+      // Direct deriveSuggestedAlias regression: >40-char model already ending with -edit preserves -edit within 40 chars
+      const directLongEdit = deriveSuggestedAlias(
+        '@cf/black-forest-labs/flux-2-ultra-extremely-long-experimental-model-edit',
+        '-edit',
+      )
+      expect(directLongEdit.endsWith('-edit')).toBe(true)
+      expect(directLongEdit.length).toBeLessThanOrEqual(40)
+      expect(ALIAS_PATTERN.test(directLongEdit)).toBe(true)
+      expect(directLongEdit).toBe('flux-2-ultra-extremely-long-experim-edit')
+
+      // Exact 40-char model already ending with -edit stays intact
+      const exact40 = deriveSuggestedAlias(`@cf/org/${'a'.repeat(35)}-edit`, '-edit')
+      expect(exact40).toBe(`${'a'.repeat(35)}-edit`)
+      expect(exact40.length).toBe(40)
+      expect(ALIAS_PATTERN.test(exact40)).toBe(true)
+
+      // 41-char model ending with -edit trims stem by 1 char and preserves -edit
+      const len41 = deriveSuggestedAlias(`@cf/org/${'a'.repeat(36)}-edit`, '-edit')
+      expect(len41).toBe(`${'a'.repeat(35)}-edit`)
+      expect(len41.length).toBe(40)
+      expect(ALIAS_PATTERN.test(len41)).toBe(true)
+
+      // Trailing hyphens in trimmed stem are stripped before appending suffix
+      const dashBoundary = deriveSuggestedAlias(`@cf/org/${'a'.repeat(34)}---extra-edit`, '-edit')
+      expect(dashBoundary).toBe(`${'a'.repeat(34)}-edit`)
+      expect(dashBoundary.length).toBeLessThanOrEqual(40)
+      expect(ALIAS_PATTERN.test(dashBoundary)).toBe(true)
+
       const fluxWsItem = allRich.find((m) => m.modelId === '@cf/deepgram/flux')!
       expect(fluxWsItem.category).toBeUndefined()
       expect(fluxWsItem.recommendedAdapter).toBeUndefined()
@@ -984,7 +1224,7 @@ describe('WorkersAIService', () => {
       const multiSearch = await richSvc.discoverModels({ search: 'flux klein' })
       expect(multiSearch.map((m) => m.modelId)).toEqual(['@cf/black-forest-labs/flux-2-klein-9b'])
 
-      // Pagination stops at 3 pages maximum even if every page returns 100 entries
+      // Pagination stops at 10 pages maximum even if every page returns 100 entries
       const pagedModels = vi.fn(async (params?: AiModelsSearchParams) => {
         const page = params?.page ?? 1
         return Array.from({ length: 100 }, (_, i) => ({
@@ -1001,8 +1241,29 @@ describe('WorkersAIService', () => {
         ai: { run: vi.fn(), models: pagedModels } as unknown as Ai,
       })
       const pagedResult = await createWorkersAIService(pagedCtx).discoverModels()
-      expect(pagedModels).toHaveBeenCalledTimes(3)
-      expect(pagedResult).toHaveLength(300)
+      expect(pagedModels).toHaveBeenCalledTimes(10)
+      expect(pagedResult).toHaveLength(1000)
+
+      // Pagination stops early when a page returns fewer than 100 entries
+      const earlyStopModels = vi.fn(async (params?: AiModelsSearchParams) => {
+        const page = params?.page ?? 1
+        const count = page === 1 ? 100 : 12
+        return Array.from({ length: count }, (_, i) => ({
+          id: `e-${page}-${i}`,
+          source: 1,
+          name: `@cf/test/early-p${page}-${i}`,
+          description: 'Early stop test model',
+          task: { id: 't1', name: 'Text Generation', description: '' },
+          tags: [],
+          properties: [],
+        }))
+      })
+      const earlyCtx = createMockContext(plugin, {
+        ai: { run: vi.fn(), models: earlyStopModels } as unknown as Ai,
+      })
+      const earlyResult = await createWorkersAIService(earlyCtx).discoverModels()
+      expect(earlyStopModels).toHaveBeenCalledTimes(2)
+      expect(earlyResult).toHaveLength(112)
     })
 
     it('throws unbound or unsupported cleanly when ctx.ai or ai.models() is unavailable', async () => {
@@ -1024,7 +1285,7 @@ describe('WorkersAIService', () => {
           [0.4, 0.5, 0.6],
         ],
       }))
-      const ctx = createMockContext(plugin, { ai })
+      const ctx = await createSeededContext(ai)
       const service = createWorkersAIService(ctx)
 
       const res = await service.embed({ text: ['hello', 'world'] })
@@ -1035,7 +1296,7 @@ describe('WorkersAIService', () => {
 
     it('supports raw() escape hatch, gates unregistered models on allowArbitraryModels, and passes AbortSignal', async () => {
       const { ai, run } = mockAi(() => ({ translated_text: '你好' }))
-      const ctx = createMockContext(plugin, { ai })
+      const ctx = await createSeededContext(ai)
       const service = createWorkersAIService(ctx)
 
       const res = await service.raw('@cf/meta/m2m100-1.2b', { text: 'hello', target_lang: 'zh' })
@@ -1048,17 +1309,15 @@ describe('WorkersAIService', () => {
 
       await expect(service.raw('gpt-4o', {})).rejects.toMatchObject({ code: 'bad_request' })
 
-      // When allowArbitraryModels is false: unregistered & disabled models are blocked with 'disabled',
+      // When allowArbitraryModels is false: unregistered models are blocked with 'disabled',
       // while enabled models in config remain callable via raw()
-      const cfg = createDefaultConfig()
-      cfg.allowArbitraryModels = false
-      await saveConfig(ctx, cfg)
+      await saveConfig(ctx, buildSeededConfig([], { allowArbitraryModels: false }))
 
       await expect(service.raw('@cf/meta/m2m100-1.2b', { text: 'hello' })).rejects.toMatchObject({
         code: 'disabled',
         message: '已关闭透传未登记模型，请在管理页启用该模型或开启透传开关',
       })
-      // Registered preset but disabled (qwen3-30b defaultEnabled: false)
+      // Model not enabled in KV is blocked
       await expect(service.raw('@cf/qwen/qwen3-30b-a3b-fp8', { messages: [] })).rejects.toMatchObject({
         code: 'disabled',
       })
@@ -1076,7 +1335,7 @@ describe('WorkersAIService', () => {
           setTimeout(() => resolve({ response: 'late' }), 3000)
         })
       }).ai
-      const slowCtx = createMockContext(plugin, { ai: slowAi })
+      const slowCtx = await createSeededContext(slowAi)
       await expect(
         createWorkersAIService(slowCtx).chat({
           messages: [{ role: 'user', content: 'hi' }],
@@ -1096,7 +1355,7 @@ describe('WorkersAIService', () => {
             cancel: streamCancelled,
           }),
       ).ai
-      const streamCtx = createMockContext(plugin, { ai: stalledStreamAi })
+      const streamCtx = await createSeededContext(stalledStreamAi)
       await expect(
         createWorkersAIService(streamCtx).speak({
           text: 'stream hang test',
@@ -1115,7 +1374,7 @@ describe('WorkersAIService', () => {
         await new Promise((r) => setTimeout(r, 650))
         return { image: uint8ArrayToBase64(pngBytes) }
       }).ai
-      const sharedBudgetCtx = createMockContext(plugin, { ai: slowRunAfterFetch })
+      const sharedBudgetCtx = await createSeededContext(slowRunAfterFetch)
       const started = Date.now()
       await expect(
         createWorkersAIService(sharedBudgetCtx, { fetchImpl: slowFetch }).editImage({
@@ -1138,18 +1397,24 @@ describe('WorkersAIService', () => {
       expect(unboundPing.code).toBe('unbound')
 
       const { ai } = mockAi(() => ({ response: 'ok' }))
-      const disabledCtx = createMockContext(plugin, { ai })
-      const cfg = createDefaultConfig()
-      cfg.enabled = false
-      cfg.allowArbitraryModels = false
-      await saveConfig(disabledCtx, cfg)
+      // Fresh empty install returns 0 enabled models and throws unknown_model when no model is passed,
+      // while direct @cf/... pass-through still works when allowArbitraryModels is true
+      const freshCtx = createMockContext(plugin, { ai })
+      const freshSvc = createWorkersAIService(freshCtx)
+      expect(await freshSvc.listModels()).toEqual([])
+      expect((await freshSvc.status()).totalEnabled).toBe(0)
+      await expect(freshSvc.resolve('chat')).rejects.toMatchObject({ code: 'unknown_model' })
+      const passThrough = await freshSvc.resolve('chat', '@cf/meta/llama-3.3-70b-instruct-fp8-fast')
+      expect(passThrough.modelId).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast')
+      expect(passThrough.isPreset).toBe(false)
+
+      const disabledCtx = await createSeededContext(ai, [], { enabled: false, allowArbitraryModels: false })
       const disabledSvc = createWorkersAIService(disabledCtx)
       await expect(disabledSvc.chat({ messages: [{ role: 'user', content: 'hi' }] })).rejects.toMatchObject({
         code: 'disabled',
       })
 
-      cfg.enabled = true
-      await saveConfig(disabledCtx, cfg)
+      await saveConfig(disabledCtx, buildSeededConfig([], { enabled: true, allowArbitraryModels: false }))
       await expect(disabledSvc.resolve('chat', '@cf/meta/llama-3.2-1b-instruct')).rejects.toMatchObject({
         code: 'unknown_model',
       })
@@ -1160,7 +1425,7 @@ describe('WorkersAIService', () => {
       const failingAi = mockAi(() => {
         throw new Error('upstream 500')
       }).ai
-      const failCtx = createMockContext(plugin, { ai: failingAi })
+      const failCtx = await createSeededContext(failingAi)
       await expect(
         createWorkersAIService(failCtx).chat({ messages: [{ role: 'user', content: 'hi' }] }),
       ).rejects.toMatchObject({ code: 'upstream' })
@@ -1171,7 +1436,7 @@ describe('WorkersAIService', () => {
         if (model.includes('bge')) return { data: [[0.1, 0.2]] }
         return { response: 'OK' }
       })
-      const ctx = createMockContext(plugin, { ai })
+      const ctx = await createSeededContext(ai)
       const svc = createWorkersAIService(ctx)
 
       const chatPing = await svc.ping()

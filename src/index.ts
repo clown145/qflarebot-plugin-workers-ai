@@ -66,15 +66,22 @@ export default definePlugin({
           `服务开关：${st.enabled ? '已启用' : '已停用'}`,
           `透传未登记模型：${st.allowArbitraryModels ? '开启' : '关闭'}`,
           '',
-          '已启用模型：',
         ]
-        for (const cat of MODEL_CATEGORIES) {
-          const count = st.enabledCount[cat]
-          const def = st.defaults[cat]
-          const label = CATEGORY_META[cat].shortLabel
-          lines.push(`- ${label}：${count} 个${def ? `（默认 ${def}）` : '（未设默认）'}`)
+        if (st.totalEnabled === 0) {
+          lines.push(
+            '已启用模型：暂无（0 个）',
+            '请打开管理面板「插件页面 → Workers AI → 模型目录」，从 Cloudflare 官方实时目录启用所需模型并保存配置。',
+          )
+        } else {
+          lines.push(`已启用模型（共 ${st.totalEnabled} 个）：`)
+          for (const cat of MODEL_CATEGORIES) {
+            const count = st.enabledCount[cat]
+            const def = st.defaults[cat]
+            const label = CATEGORY_META[cat].shortLabel
+            lines.push(`- ${label}：${count} 个${def ? `（默认 ${def}）` : '（未设默认）'}`)
+          }
+          lines.push('', '发送 /wai test [提示词] 可进行对话连通测试。')
         }
-        lines.push('', '发送 /wai test [提示词] 可进行对话连通测试。')
         return lines.join('\n')
       },
     },

@@ -1,6 +1,6 @@
 {
   "name": "qflarebot-plugin-workers-ai",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Cloudflare Workers AI 统一集成底座：管理对话、生图、改图、语音与向量模型，对外提供 workers-ai 服务",
   "license": "MIT",
   "type": "module",

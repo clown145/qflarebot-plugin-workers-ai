@@ -50,8 +50,9 @@ import {
 import {
   CATEGORY_META,
   defaultCapabilitiesFor,
-  findPresetByModelId,
   inferAdapter,
+  inferDefaultParams,
+  isThinkingChatModel,
   isWebSocketOnlyModel,
 } from './presets.js'
 
@@ -63,7 +64,7 @@ export interface WorkersAIServiceOptions {
 type ServiceContext = Pick<PluginContext, 'kv' | 'logger' | 'ai'>
 
 const CATALOG_PAGE_SIZE = 100
-const CATALOG_MAX_PAGES = 3
+const CATALOG_MAX_PAGES = 10
 
 function clampTimeout(requested: number | undefined, fallback: number): number {
   const base = typeof requested === 'number' && Number.isFinite(requested) ? Math.round(requested) : fallback
@@ -241,19 +242,18 @@ function resolveModelFromConfig(
         { model: name },
       )
     }
-    const preset = findPresetByModelId(name, category)
     const adapter = inferAdapter(category, name)
+    const defaultParams = inferDefaultParams(category, adapter, name)
     return {
       alias: name,
       modelId: name,
       category,
       adapter,
-      label: preset?.label ?? name,
-      ...(preset?.description ? { description: preset.description } : {}),
-      capabilities: preset ? [...preset.capabilities] : defaultCapabilitiesFor(category, adapter),
-      ...(preset?.defaultParams ? { defaultParams: structuredClone(preset.defaultParams) } : {}),
+      label: name,
+      capabilities: defaultCapabilitiesFor(category, adapter),
+      ...(defaultParams ? { defaultParams } : {}),
       isDefault: false,
-      isPreset: Boolean(preset),
+      isPreset: false,
     }
   }
 
@@ -318,11 +318,7 @@ function mapTaskNameToCategory(taskName: string): ModelCategory | undefined {
   }
 }
 
-function deriveSuggestedAlias(modelId: string, category?: ModelCategory, suffix?: string): string {
-  const preset = findPresetByModelId(modelId, category)
-  if (preset && (!category || preset.category === category)) {
-    return preset.alias
-  }
+export function deriveSuggestedAlias(modelId: string, suffix?: string): string {
   const lastSeg = modelId.split('/').pop() || modelId
   let base = lastSeg
     .toLowerCase()
@@ -330,11 +326,13 @@ function deriveSuggestedAlias(modelId: string, category?: ModelCategory, suffix?
     .replace(/^[^a-z0-9]+/, '')
     .replace(/-+$/, '')
   if (!base) base = 'model'
-  if (suffix && !base.endsWith(suffix)) {
+  if (suffix && (base.length > 40 || !base.endsWith(suffix))) {
+    const stem = base.endsWith(suffix) ? base.slice(0, -suffix.length) : base
     const maxBaseLen = Math.max(1, 40 - suffix.length)
-    base = `${base.slice(0, maxBaseLen)}${suffix}`
+    const trimmedBase = stem.slice(0, maxBaseLen).replace(/-+$/, '') || 'model'
+    base = `${trimmedBase}${suffix}`
   }
-  const candidate = base.slice(0, 40)
+  const candidate = base.slice(0, 40).replace(/-+$/, '')
   return ALIAS_PATTERN.test(candidate) ? candidate : 'custom-model'
 }
 
@@ -468,7 +466,7 @@ function mapCatalogEntry(
     }
     if (
       tagsLower.some((t) => t.includes('reason')) ||
-      /qwq|qwen3|deepseek-r1|gpt-oss|gemma-4/i.test(modelId)
+      isThinkingChatModel(modelId)
     ) {
       capSet.add('reasoning')
     }
@@ -486,9 +484,9 @@ function mapCatalogEntry(
 
   const suffix =
     effectiveCategory === 'image-edit' && primaryCategory === 'image' ? '-edit' : undefined
-  const suggestedAlias = deriveSuggestedAlias(modelId, effectiveCategory, suffix)
+  const suggestedAlias = deriveSuggestedAlias(modelId, suffix)
   const configured = config.models.some(
-    (m) => m.modelId === modelId && (!effectiveCategory || m.category === effectiveCategory),
+    (m) => m.enabled && m.modelId === modelId && (!effectiveCategory || m.category === effectiveCategory),
   )
 
   return {
@@ -856,8 +854,7 @@ export function createWorkersAIService(
         switch (category) {
           case 'chat': {
             const isThinkingModel =
-              target.capabilities.includes('reasoning') ||
-              /gemma-4|qwen3|qwq|deepseek-r1|gpt-oss|kimi-k2|glm-4\.7|nemotron-3/i.test(target.modelId)
+              target.capabilities.includes('reasoning') || isThinkingChatModel(target.modelId)
             const supportsChatTemplateKwargs = /gemma-4|kimi-k2|glm-4\.7|nemotron-3/i.test(target.modelId)
             const res = await service.chat({
               model: target.alias,

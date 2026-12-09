@@ -6,7 +6,7 @@ import {
   type ModelCategory,
   type WorkersAIModelInfo,
 } from './contract.js'
-import { CATEGORY_META, MODEL_PRESETS, defaultCapabilitiesFor, findPresetByModelId } from './presets.js'
+import { CATEGORY_META, defaultCapabilitiesFor, isWebSocketOnlyModel } from './presets.js'
 
 export const CONFIG_KEY = 'config:v1'
 
@@ -71,19 +71,6 @@ const VALID_ADAPTERS = new Set<string>([
   'tts-aura',
   'embedding',
 ])
-const VALID_CAPABILITIES = new Set<string>([
-  'text',
-  'vision',
-  'tools',
-  'json',
-  'reasoning',
-  'image',
-  'image-edit',
-  'inpainting',
-  'stt',
-  'tts',
-  'embedding',
-])
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -105,31 +92,13 @@ export function createDefaultConfig(): StoredConfig {
   const defaults = {} as Record<ModelCategory, string>
   for (const cat of MODEL_CATEGORIES) defaults[cat] = ''
 
-  const models: StoredModelEntry[] = MODEL_PRESETS.map((preset) => {
-    if (preset.isCategoryDefault && preset.defaultEnabled) {
-      defaults[preset.category] = preset.alias
-    }
-    return {
-      alias: preset.alias,
-      modelId: preset.modelId,
-      category: preset.category,
-      adapter: preset.adapter,
-      label: preset.label,
-      description: preset.description,
-      capabilities: [...preset.capabilities],
-      ...(preset.defaultParams ? { defaultParams: structuredClone(preset.defaultParams) } : {}),
-      enabled: preset.defaultEnabled,
-      isPreset: true,
-    }
-  })
-
   return {
     version: 1,
     enabled: true,
     defaultTimeoutMs: CONFIG_LIMITS.defaultTimeoutMs,
     allowArbitraryModels: true,
     defaults,
-    models,
+    models: [],
   }
 }
 
@@ -193,9 +162,19 @@ export function sanitizeParams(raw: unknown): Record<string, unknown> | undefine
   return Object.keys(out).length > 0 ? out : undefined
 }
 
-export function normalizeConfig(raw: unknown): StoredConfig {
+export interface NormalizeConfigOptions {
+  /**
+   * 自动修正各类别默认别名（默认 true）：仅保留指向已启用模型的默认别名，
+   * 若某类别有已启用模型但默认别名为空或指向已移除项，自动指向首个已启用模型。
+   * 设为 false 可保留原始 defaults 供 PUT /api/config 的 validateConfig 校验报错。
+   */
+  repairDefaults?: boolean
+}
+
+export function normalizeConfig(raw: unknown, opts: NormalizeConfigOptions = {}): StoredConfig {
   const fallback = createDefaultConfig()
   if (!isRecord(raw)) return fallback
+  const repairDefaults = opts.repairDefaults ?? true
 
   const version =
     typeof raw['version'] === 'number' && Number.isInteger(raw['version']) && raw['version'] >= 1
@@ -214,34 +193,42 @@ export function normalizeConfig(raw: unknown): StoredConfig {
   const models: StoredModelEntry[] = []
   for (const item of rawModels) {
     if (!isRecord(item)) continue
-    const category: ModelCategory = isModelCategory(item['category']) ? item['category'] : 'chat'
-    const rawAdapter = item['adapter']
-    const adapter: ModelAdapter = isModelAdapter(rawAdapter)
-      ? rawAdapter
-      : CATEGORY_META[category].defaultAdapter
+    // 仅持久化启用模型：丢弃旧版 v0.1.0 KV 中残留的 enabled: false 预设占位项
+    if (item['enabled'] === false) continue
+
+    const rawCategory = item['category']
+    const categoryValid = isModelCategory(rawCategory)
+    const category: ModelCategory = categoryValid ? rawCategory : 'chat'
     const alias = typeof item['alias'] === 'string' ? item['alias'].trim() : ''
     const modelId = typeof item['modelId'] === 'string' ? item['modelId'].trim() : ''
-    const preset = findPresetByModelId(modelId, category)
+    // 旧版 KV 自愈：跳过仅支持 WebSocket 的模型（PUT 校验仍传 repairDefaults: false 以返回 400）
+    if (repairDefaults && isWebSocketOnlyModel(modelId)) continue
+
+    const rawAdapter = item['adapter']
+    let adapter: ModelAdapter = isModelAdapter(rawAdapter)
+      ? rawAdapter
+      : CATEGORY_META[category].defaultAdapter
+    const adapterRepaired = repairDefaults && !CATEGORY_META[category].adapters.includes(adapter)
+    if (adapterRepaired) {
+      adapter = CATEGORY_META[category].defaultAdapter
+    }
     const label =
       typeof item['label'] === 'string' && item['label'].trim()
         ? item['label'].trim()
-        : preset?.label ?? (alias || modelId)
+        : alias || modelId
     const description =
       typeof item['description'] === 'string' && item['description'].trim()
         ? item['description'].trim()
         : undefined
+    const allowedCaps = new Set<string>(CATEGORY_META[category].capabilities)
     const rawCaps = Array.isArray(item['capabilities'])
-      ? item['capabilities'].filter((c): c is ModelCapability => typeof c === 'string' && VALID_CAPABILITIES.has(c))
+      ? item['capabilities'].filter((c): c is ModelCapability => typeof c === 'string' && allowedCaps.has(c))
       : undefined
     const capabilities =
-      rawCaps && rawCaps.length > 0
-        ? Array.from(new Set(rawCaps))
-        : preset
-          ? [...preset.capabilities]
-          : defaultCapabilitiesFor(category, adapter)
+      !categoryValid || adapterRepaired || !rawCaps || rawCaps.length === 0
+        ? defaultCapabilitiesFor(category, adapter)
+        : Array.from(new Set(rawCaps))
     const defaultParams = sanitizeParams(item['defaultParams'])
-    const itemEnabled = typeof item['enabled'] === 'boolean' ? item['enabled'] : true
-    const isPreset = typeof item['isPreset'] === 'boolean' ? item['isPreset'] : Boolean(preset)
 
     models.push({
       alias,
@@ -252,8 +239,8 @@ export function normalizeConfig(raw: unknown): StoredConfig {
       ...(description ? { description } : {}),
       capabilities,
       ...(defaultParams ? { defaultParams } : {}),
-      enabled: itemEnabled,
-      isPreset,
+      enabled: true,
+      isPreset: false,
     })
   }
 
@@ -261,7 +248,17 @@ export function normalizeConfig(raw: unknown): StoredConfig {
   const defaults = {} as Record<ModelCategory, string>
   for (const cat of MODEL_CATEGORIES) {
     const val = rawDefaults[cat]
-    defaults[cat] = typeof val === 'string' ? val.trim() : ''
+    const rawDef = typeof val === 'string' ? val.trim() : ''
+    if (!repairDefaults) {
+      defaults[cat] = rawDef
+      continue
+    }
+    const enabledInCat = models.filter((m) => m.category === cat && m.enabled)
+    if (rawDef && enabledInCat.some((m) => m.alias === rawDef)) {
+      defaults[cat] = rawDef
+    } else {
+      defaults[cat] = enabledInCat[0]?.alias ?? ''
+    }
   }
 
   return {
@@ -320,6 +317,11 @@ export function validateConfig(config: StoredConfig): ConfigIssue[] {
       issues.push({
         path: `${prefix}.modelId`,
         message: `模型「${m.alias || `#${index + 1}`}」的 ID「${m.modelId}」不合法，需以 @cf/ 或 @hf/ 开头（如 @cf/meta/llama-3.3-70b-instruct-fp8-fast）`,
+      })
+    } else if (isWebSocketOnlyModel(m.modelId)) {
+      issues.push({
+        path: `${prefix}.modelId`,
+        message: `模型「${m.alias || `#${index + 1}`}」(${m.modelId}) 仅支持 WebSocket 实时流，无法通过当前 HTTP 能力调用`,
       })
     }
 
