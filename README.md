@@ -42,11 +42,16 @@ QFlareBot 的 **Cloudflare Workers AI** 统一集成底座插件。基于 SDK �
 
 ## 在其他插件中调用 `workers-ai` 服务
 
-在调用方插件的 `definePlugin` 中声明可选依赖 `depends: { 'workers-ai': 'optional' }`（或必需依赖 `'*'`），通过 `ctx.service<WorkersAIService>('workers-ai')` 获取服务。所有类型与 `WorkersAIError` 均从插件入口导出，零运行时依赖。
+在调用方插件的 `definePlugin` 中声明可选依赖 `depends: { 'workers-ai': 'optional' }`（或必需依赖 `'*'`），通过 `ctx.service<WorkersAIService>('workers-ai')` 获取服务。插件不发 npm，调用方按需从本仓库 [`src/contract.ts`](src/contract.ts) 复制最小结构类型定义即可，不要 `import` 另一个插件包；错误判断按 `err?.code`（而不是 `instanceof`）。
 
 ```ts
 import { definePlugin } from '@qqbot/sdk'
-import type { WorkersAIService } from 'qflarebot-plugin-workers-ai'
+
+/** 按需从 qflarebot-plugin-workers-ai/src/contract.ts 复制最小结构定义 */
+interface WorkersAIService {
+  readonly contractVersion: 1
+  chat(req: { model?: string; messages: Array<{ role: string; content?: string }> }): Promise<{ text: string }>
+}
 
 export default definePlugin({
   name: 'demo-ai',

@@ -1314,10 +1314,15 @@ Workers AI 提供全球边缘推理能力。</textarea>
     function renderSnippets() {
       const snippets = [
         {
-          title: '1. 声明依赖并获取服务',
+          title: '1. 声明依赖并获取服务（按需本地复制最小契约类型，勿 npm 依赖其他插件）',
           code: [
             "import { definePlugin } from '@qqbot/sdk'",
-            "import type { WorkersAIService } from 'qflarebot-plugin-workers-ai'",
+            '',
+            '// 从 qflarebot-plugin-workers-ai/src/contract.ts 按需复制最小接口',
+            'interface WorkersAIService {',
+            '  readonly contractVersion: 1',
+            '  chat(req: { model?: string; messages: Array<{ role: string; content?: string }> }): Promise<{ text: string }>',
+            '}',
             '',
             'export default definePlugin({',
             "  name: 'my-plugin',",
