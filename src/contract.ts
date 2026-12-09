@@ -20,12 +20,15 @@ export const MODEL_CATEGORIES: readonly ModelCategory[] = [
 export type ModelAdapter =
   | 'chat'
   | 'image-flux'
+  | 'image-flux2'
   | 'image-sdxl'
+  | 'edit-flux2'
   | 'edit-img2img'
   | 'edit-inpainting'
   | 'edit-b64'
   | 'stt-whisper-b64'
   | 'stt-whisper-bytes'
+  | 'stt-deepgram'
   | 'tts-melotts'
   | 'tts-aura'
   | 'embedding'
@@ -309,6 +312,34 @@ export interface WorkersAIEmbedResult {
   latency_ms: number
 }
 
+// ---------- 实时官方模型目录（ctx.ai.models()） ----------
+
+export interface WorkersAICatalogItem {
+  id: string
+  modelId: string
+  name: string
+  description: string
+  task: string
+  category?: ModelCategory
+  extraCategories?: ModelCategory[]
+  recommendedAdapter?: ModelAdapter
+  suggestedAlias: string
+  capabilities: ModelCapability[]
+  tags: string[]
+  properties: Record<string, string>
+  beta: boolean
+  deprecated: boolean
+  deprecationDate?: string
+  configured?: boolean
+}
+
+export interface WorkersAIDiscoverModelsOptions {
+  category?: ModelCategory
+  search?: string
+  hideExperimental?: boolean
+  includeDeprecated?: boolean
+}
+
 // ---------- 连通性测试 ----------
 
 export interface WorkersAIPingResult {
@@ -328,6 +359,7 @@ export interface WorkersAIService {
   readonly contractVersion: 1
   status(): Promise<WorkersAIStatus>
   listModels(category?: ModelCategory): Promise<WorkersAIModelInfo[]>
+  discoverModels(opts?: WorkersAIDiscoverModelsOptions): Promise<WorkersAICatalogItem[]>
   resolve(category: ModelCategory, aliasOrModel?: string): Promise<WorkersAIModelInfo>
   chat(req: WorkersAIChatRequest): Promise<WorkersAIChatResult>
   generateImage(req: WorkersAIImageRequest): Promise<WorkersAIImageResult>

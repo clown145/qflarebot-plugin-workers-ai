@@ -11,8 +11,10 @@ import {
   parseImageOutput,
   parseSttOutput,
   parseTtsOutput,
+  resolveTtsFallbackMime,
 } from './adapters.js'
 import {
+  ALIAS_PATTERN,
   CONFIG_LIMITS,
   isRecord,
   isValidModelId,
@@ -23,9 +25,13 @@ import {
 import {
   MODEL_CATEGORIES,
   WorkersAIError,
+  type ModelAdapter,
+  type ModelCapability,
   type ModelCategory,
+  type WorkersAICatalogItem,
   type WorkersAIChatRequest,
   type WorkersAIChatResult,
+  type WorkersAIDiscoverModelsOptions,
   type WorkersAIEmbedRequest,
   type WorkersAIEmbedResult,
   type WorkersAIImageEditRequest,
@@ -49,6 +55,9 @@ export interface WorkersAIServiceOptions {
 
 type ServiceContext = Pick<PluginContext, 'kv' | 'logger' | 'ai'>
 
+const CATALOG_PAGE_SIZE = 100
+const CATALOG_MAX_PAGES = 3
+
 function clampTimeout(requested: number | undefined, fallback: number): number {
   const base = typeof requested === 'number' && Number.isFinite(requested) ? Math.round(requested) : fallback
   return Math.max(CONFIG_LIMITS.timeoutMinMs, Math.min(CONFIG_LIMITS.timeoutMaxMs, base))
@@ -58,31 +67,87 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-async function runWithTimeout<T>(
+interface CallBudget {
+  readonly timeoutMs: number
+  readonly deadline: number
+  readonly signal: AbortSignal
+  isTimedOut(): boolean
+  remainingMs(): number
+  cleanup(): void
+}
+
+function createCallBudget(timeoutMs: number): CallBudget {
+  const controller = new AbortController()
+  const deadline = Date.now() + timeoutMs
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort(new Error(`Workers AI 调用超时（${timeoutMs} ms）`))
+  }, timeoutMs)
+
+  return {
+    timeoutMs,
+    deadline,
+    signal: controller.signal,
+    isTimedOut: () => timedOut || controller.signal.aborted,
+    remainingMs: () => Math.max(0, deadline - Date.now()),
+    cleanup: () => clearTimeout(timer),
+  }
+}
+
+async function executeWithinBudget<T>(
+  budget: CallBudget,
   work: () => Promise<T>,
-  timeoutMs: number,
   meta: { model: string; alias?: string },
 ): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const task = Promise.resolve().then(work)
-  // 若超时先触发，吸收后续延迟抛错以免产生 UnhandledRejection
-  void task.catch(() => {})
+  if (budget.isTimedOut() || budget.remainingMs() <= 0) {
+    throw new WorkersAIError('timeout', `Workers AI 调用超时（${budget.timeoutMs} ms）：${meta.model}`, {
+      model: meta.model,
+      ...(meta.alias ? { alias: meta.alias } : {}),
+    })
+  }
 
-  const timeoutPromise = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
+  let onAbort: (() => void) | undefined
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
       reject(
-        new WorkersAIError('timeout', `Workers AI 调用超时（${timeoutMs} ms）：${meta.model}`, {
+        new WorkersAIError('timeout', `Workers AI 调用超时（${budget.timeoutMs} ms）：${meta.model}`, {
           model: meta.model,
           ...(meta.alias ? { alias: meta.alias } : {}),
         }),
       )
-    }, timeoutMs)
+    }
+    if (budget.signal.aborted) {
+      onAbort()
+    } else {
+      budget.signal.addEventListener('abort', onAbort, { once: true })
+    }
   })
 
+  const task = Promise.resolve().then(work)
+  // 若超时先触发，吸收后续延迟抛错以免产生 UnhandledRejection
+  void task.catch(() => {})
+
   try {
-    return await Promise.race([task, timeoutPromise])
+    return await Promise.race([task, abortPromise])
   } catch (err) {
-    if (err instanceof WorkersAIError) throw err
+    if (err instanceof WorkersAIError) {
+      if (err.code === 'timeout' && !err.model) {
+        throw new WorkersAIError('timeout', `Workers AI 调用超时（${budget.timeoutMs} ms）：${meta.model}`, {
+          model: meta.model,
+          ...(meta.alias ? { alias: meta.alias } : {}),
+          cause: err,
+        })
+      }
+      throw err
+    }
+    if (budget.isTimedOut()) {
+      throw new WorkersAIError('timeout', `Workers AI 调用超时（${budget.timeoutMs} ms）：${meta.model}`, {
+        model: meta.model,
+        ...(meta.alias ? { alias: meta.alias } : {}),
+        cause: err,
+      })
+    }
     throw new WorkersAIError('upstream', `Workers AI 模型调用失败：${errorMessage(err)}`, {
       model: meta.model,
       ...(meta.alias ? { alias: meta.alias } : {}),
@@ -90,21 +155,26 @@ async function runWithTimeout<T>(
       cause: err,
     })
   } finally {
-    if (timer !== undefined) clearTimeout(timer)
+    if (onAbort) budget.signal.removeEventListener('abort', onAbort)
   }
 }
 
-function assertReady(ctx: ServiceContext, config: StoredConfig): Ai {
+function assertBound(ctx: ServiceContext): Ai {
   if (!ctx.ai) {
     throw new WorkersAIError(
       'unbound',
       '当前 Worker 未绑定 Workers AI（ctx.ai 为空），请确认 QFlareBot 已启用 AI 绑定（SDK v7+）',
     )
   }
+  return ctx.ai
+}
+
+function assertReady(ctx: ServiceContext, config: StoredConfig): Ai {
+  const ai = assertBound(ctx)
   if (!config.enabled) {
     throw new WorkersAIError('disabled', 'Workers AI 服务当前已停用，请在管理页开启后再调用')
   }
-  return ctx.ai
+  return ai
 }
 
 function resolveModelFromConfig(
@@ -164,7 +234,7 @@ function resolveModelFromConfig(
         { model: name },
       )
     }
-    const preset = findPresetByModelId(name)
+    const preset = findPresetByModelId(name, category)
     const adapter = inferAdapter(category, name)
     return {
       alias: name,
@@ -211,20 +281,216 @@ function computeStatus(ctx: ServiceContext, config: StoredConfig): WorkersAIStat
   }
 }
 
+// ---------- 实时官方模型目录映射（ctx.ai.models()） ----------
+
+function mapTaskNameToCategory(taskName: string): ModelCategory | undefined {
+  switch (taskName.trim().toLowerCase()) {
+    case 'text generation':
+      return 'chat'
+    case 'text-to-image':
+      return 'image'
+    case 'image-to-image':
+      return 'image-edit'
+    case 'automatic speech recognition':
+      return 'stt'
+    case 'text-to-speech':
+      return 'tts'
+    case 'text embeddings':
+      return 'embedding'
+    default:
+      return undefined
+  }
+}
+
+function deriveSuggestedAlias(modelId: string, category?: ModelCategory, suffix?: string): string {
+  const preset = findPresetByModelId(modelId, category)
+  if (preset && (!category || preset.category === category)) {
+    return preset.alias
+  }
+  const lastSeg = modelId.split('/').pop() || modelId
+  let base = lastSeg
+    .toLowerCase()
+    .replace(/[^a-z0-9._:-]+/g, '-')
+    .replace(/^[^a-z0-9]+/, '')
+    .replace(/-+$/, '')
+  if (!base) base = 'model'
+  if (suffix && !base.endsWith(suffix)) {
+    const maxBaseLen = Math.max(1, 40 - suffix.length)
+    base = `${base.slice(0, maxBaseLen)}${suffix}`
+  }
+  const candidate = base.slice(0, 40)
+  return ALIAS_PATTERN.test(candidate) ? candidate : 'custom-model'
+}
+
+function extractCatalogPage(raw: unknown): unknown[] {
+  if (Array.isArray(raw)) return raw
+  if (isRecord(raw)) {
+    if (Array.isArray(raw['result'])) return raw['result']
+    if (Array.isArray(raw['models'])) return raw['models']
+  }
+  throw new WorkersAIError('bad_response', 'Workers AI models() 返回了无法解析的目录结构')
+}
+
+function mapCatalogEntry(
+  raw: unknown,
+  config: StoredConfig,
+  filterCategory?: ModelCategory,
+): WorkersAICatalogItem | undefined {
+  if (!isRecord(raw)) return undefined
+  const modelId = typeof raw['name'] === 'string' ? raw['name'].trim() : ''
+  if (!modelId) return undefined
+
+  const id = typeof raw['id'] === 'string' && raw['id'].trim() ? raw['id'].trim() : modelId
+  const description = typeof raw['description'] === 'string' ? raw['description'].trim() : ''
+  const taskObj = isRecord(raw['task']) ? raw['task'] : undefined
+  const task = taskObj && typeof taskObj['name'] === 'string' ? taskObj['name'].trim() : ''
+  const primaryCategory = isValidModelId(modelId) ? mapTaskNameToCategory(task) : undefined
+
+  const lowerId = modelId.toLowerCase()
+  const extraCategories: ModelCategory[] = []
+  if (primaryCategory === 'image' && lowerId.includes('flux-2')) {
+    extraCategories.push('image-edit')
+  }
+
+  const tags: string[] = Array.isArray(raw['tags'])
+    ? raw['tags'].filter((t): t is string => typeof t === 'string' && t.trim().length > 0).map((t) => t.trim())
+    : []
+  const tagsLower = tags.map((t) => t.toLowerCase())
+
+  const properties: Record<string, string> = {}
+  const propsLower: Record<string, string> = {}
+  if (Array.isArray(raw['properties'])) {
+    for (const prop of raw['properties']) {
+      if (!isRecord(prop) || typeof prop['property_id'] !== 'string') continue
+      const key = prop['property_id'].trim()
+      if (!key) continue
+      const val =
+        prop['value'] === undefined || prop['value'] === null
+          ? ''
+          : typeof prop['value'] === 'string'
+            ? prop['value'].trim()
+            : String(prop['value'])
+      properties[key] = val
+      propsLower[key.toLowerCase()] = val.toLowerCase()
+    }
+  }
+
+  const beta =
+    propsLower['beta'] === 'true' ||
+    propsLower['experimental'] === 'true' ||
+    tagsLower.includes('beta') ||
+    tagsLower.includes('experimental')
+
+  const deprecationDate =
+    properties['planned_deprecation_date'] ||
+    properties['deprecation_date'] ||
+    undefined
+  let pastDeprecation = false
+  if (deprecationDate) {
+    const parsedTs = Date.parse(deprecationDate)
+    if (Number.isFinite(parsedTs) && parsedTs <= Date.now()) {
+      pastDeprecation = true
+    }
+  }
+  const deprecated =
+    propsLower['deprecated'] === 'true' ||
+    tagsLower.includes('deprecated') ||
+    pastDeprecation
+
+  let effectiveCategory = primaryCategory
+  if (filterCategory) {
+    if (primaryCategory === filterCategory) {
+      effectiveCategory = primaryCategory
+    } else if (extraCategories.includes(filterCategory)) {
+      effectiveCategory = filterCategory
+    } else {
+      return undefined
+    }
+  }
+
+  const recommendedAdapter: ModelAdapter | undefined = effectiveCategory
+    ? inferAdapter(effectiveCategory, modelId)
+    : undefined
+
+  const capSet = new Set<ModelCapability>(
+    effectiveCategory && recommendedAdapter
+      ? defaultCapabilitiesFor(effectiveCategory, recommendedAdapter)
+      : [],
+  )
+  if (effectiveCategory === 'chat') {
+    if (
+      propsLower['function_calling'] === 'true' ||
+      tagsLower.some((t) => t.includes('function') || t === 'tools')
+    ) {
+      capSet.add('tools')
+    }
+    if (
+      propsLower['vision'] === 'true' ||
+      propsLower['multimodal'] === 'true' ||
+      tagsLower.some((t) => t.includes('vision') || t.includes('multimodal')) ||
+      /vision|gemma-4|llama-4-scout/i.test(modelId)
+    ) {
+      capSet.add('vision')
+    }
+    if (
+      tagsLower.some((t) => t.includes('reason')) ||
+      /qwq|qwen3|deepseek-r1|gpt-oss/i.test(modelId)
+    ) {
+      capSet.add('reasoning')
+    }
+    if (
+      propsLower['json_mode'] === 'true' ||
+      propsLower['structured_outputs'] === 'true' ||
+      tagsLower.includes('json')
+    ) {
+      capSet.add('json')
+    }
+  }
+  if (extraCategories.includes('image-edit')) {
+    capSet.add('image-edit')
+  }
+
+  const suffix =
+    effectiveCategory === 'image-edit' && primaryCategory === 'image' ? '-edit' : undefined
+  const suggestedAlias = deriveSuggestedAlias(modelId, effectiveCategory, suffix)
+  const configured = config.models.some(
+    (m) => m.modelId === modelId && (!effectiveCategory || m.category === effectiveCategory),
+  )
+
+  return {
+    id,
+    modelId,
+    name: modelId.split('/').pop() || modelId,
+    description,
+    task,
+    ...(effectiveCategory ? { category: effectiveCategory } : {}),
+    ...(extraCategories.length > 0 && effectiveCategory === primaryCategory ? { extraCategories } : {}),
+    ...(recommendedAdapter ? { recommendedAdapter } : {}),
+    suggestedAlias,
+    capabilities: Array.from(capSet),
+    tags,
+    properties,
+    beta,
+    deprecated,
+    ...(deprecationDate ? { deprecationDate } : {}),
+    configured,
+  }
+}
+
 export function createWorkersAIService(
   ctx: ServiceContext,
   options: WorkersAIServiceOptions = {},
 ): WorkersAIService {
-  const runModel = async (
+  const runModelWithBudget = async (
     ai: Ai,
     modelId: string,
     input: Record<string, unknown>,
-    timeoutMs: number,
+    budget: CallBudget,
     alias?: string,
   ): Promise<unknown> => {
-    return runWithTimeout(
-      () => ai.run(modelId as never, input as never) as Promise<unknown>,
-      timeoutMs,
+    return executeWithinBudget(
+      budget,
+      () => ai.run(modelId as never, input as never, { signal: budget.signal }) as Promise<unknown>,
       { model: modelId, ...(alias ? { alias } : {}) },
     )
   }
@@ -244,6 +510,66 @@ export function createWorkersAIService(
         .map((m) => toModelInfo(m, config.defaults))
     },
 
+    async discoverModels(opts?: WorkersAIDiscoverModelsOptions): Promise<WorkersAICatalogItem[]> {
+      const ai = assertBound(ctx)
+      const modelsFn = (ai as unknown as { models?: unknown }).models
+      if (typeof modelsFn !== 'function') {
+        throw new WorkersAIError(
+          'unsupported',
+          '当前 Workers AI 运行时不支持 ai.models() 目录拉取接口',
+        )
+      }
+
+      const { config } = await loadConfig(ctx)
+      const search = typeof opts?.search === 'string' && opts.search.trim() ? opts.search.trim() : undefined
+      const hideExperimental = opts?.hideExperimental ?? false
+      const includeDeprecated = opts?.includeDeprecated ?? false
+
+      const budget = createCallBudget(config.defaultTimeoutMs)
+      try {
+        const seen = new Set<string>()
+        const items: WorkersAICatalogItem[] = []
+
+        for (let page = 1; page <= CATALOG_MAX_PAGES; page += 1) {
+          const params: AiModelsSearchParams = {
+            per_page: CATALOG_PAGE_SIZE,
+            page,
+            hide_experimental: hideExperimental,
+            ...(search ? { search } : {}),
+          }
+          const rawPage = await executeWithinBudget(
+            budget,
+            () => (modelsFn as (p?: AiModelsSearchParams) => Promise<unknown>).call(ai, params),
+            { model: 'ai.models()' },
+          )
+          const pageRows = extractCatalogPage(rawPage)
+          for (const row of pageRows) {
+            const mapped = mapCatalogEntry(row, config, opts?.category)
+            if (!mapped) continue
+            if (!includeDeprecated && mapped.deprecated) continue
+            if (search) {
+              const q = search.toLowerCase()
+              const matched =
+                mapped.modelId.toLowerCase().includes(q) ||
+                mapped.description.toLowerCase().includes(q) ||
+                mapped.task.toLowerCase().includes(q) ||
+                mapped.tags.some((t) => t.toLowerCase().includes(q))
+              if (!matched) continue
+            }
+            const dedupeKey = `${mapped.category ?? ''}:${mapped.modelId}`
+            if (seen.has(dedupeKey)) continue
+            seen.add(dedupeKey)
+            items.push(mapped)
+          }
+          if (pageRows.length < CATALOG_PAGE_SIZE) break
+        }
+
+        return items
+      } finally {
+        budget.cleanup()
+      }
+    },
+
     async resolve(category: ModelCategory, aliasOrModel?: string): Promise<WorkersAIModelInfo> {
       const { config } = await loadConfig(ctx)
       return resolveModelFromConfig(config, category, aliasOrModel)
@@ -254,16 +580,26 @@ export function createWorkersAIService(
       const { config } = await loadConfig(ctx)
       const ai = assertReady(ctx, config)
       const target = resolveModelFromConfig(config, 'chat', req.model)
-      const input = buildChatInput(req, target.defaultParams)
       const timeoutMs = clampTimeout(req.timeout_ms, config.defaultTimeoutMs)
+      const budget = createCallBudget(timeoutMs)
 
-      const raw = await runModel(ai, target.modelId, input, timeoutMs, target.alias)
-      const parsed = parseChatOutput(raw)
-      return {
-        ...parsed,
-        alias: target.alias,
-        model: target.modelId,
-        latency_ms: Date.now() - startedAt,
+      try {
+        const input = await buildChatInput(req, target.defaultParams, {
+          timeoutMs,
+          deadline: budget.deadline,
+          signal: budget.signal,
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        })
+        const raw = await runModelWithBudget(ai, target.modelId, input, budget, target.alias)
+        const parsed = parseChatOutput(raw)
+        return {
+          ...parsed,
+          alias: target.alias,
+          model: target.modelId,
+          latency_ms: Date.now() - startedAt,
+        }
+      } finally {
+        budget.cleanup()
       }
     },
 
@@ -272,16 +608,29 @@ export function createWorkersAIService(
       const { config } = await loadConfig(ctx)
       const ai = assertReady(ctx, config)
       const target = resolveModelFromConfig(config, 'image', req.model)
-      const input = buildImageInput(target.adapter, req, target.defaultParams)
+      const input = buildImageInput(target.adapter, req, target.defaultParams, target.modelId)
       const timeoutMs = clampTimeout(req.timeout_ms, config.defaultTimeoutMs)
+      const budget = createCallBudget(timeoutMs)
 
-      const raw = await runModel(ai, target.modelId, input, timeoutMs, target.alias)
-      const media = await parseImageOutput(raw)
-      return {
-        ...media,
-        alias: target.alias,
-        model: target.modelId,
-        latency_ms: Date.now() - startedAt,
+      try {
+        const media = await executeWithinBudget(
+          budget,
+          async () => {
+            const raw = await (ai.run(target.modelId as never, input as never, {
+              signal: budget.signal,
+            }) as Promise<unknown>)
+            return parseImageOutput(raw, { signal: budget.signal })
+          },
+          { model: target.modelId, alias: target.alias },
+        )
+        return {
+          ...media,
+          alias: target.alias,
+          model: target.modelId,
+          latency_ms: Date.now() - startedAt,
+        }
+      } finally {
+        budget.cleanup()
       }
     },
 
@@ -291,18 +640,40 @@ export function createWorkersAIService(
       const ai = assertReady(ctx, config)
       const target = resolveModelFromConfig(config, 'image-edit', req.model)
       const timeoutMs = clampTimeout(req.timeout_ms, config.defaultTimeoutMs)
-      const input = await buildImageEditInput(target.adapter, req, target.defaultParams, {
-        timeoutMs,
-        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-      })
+      const budget = createCallBudget(timeoutMs)
 
-      const raw = await runModel(ai, target.modelId, input, timeoutMs, target.alias)
-      const media = await parseImageOutput(raw)
-      return {
-        ...media,
-        alias: target.alias,
-        model: target.modelId,
-        latency_ms: Date.now() - startedAt,
+      try {
+        const input = await buildImageEditInput(
+          target.adapter,
+          req,
+          target.defaultParams,
+          {
+            timeoutMs,
+            deadline: budget.deadline,
+            signal: budget.signal,
+            ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+          },
+          target.modelId,
+        )
+
+        const media = await executeWithinBudget(
+          budget,
+          async () => {
+            const raw = await (ai.run(target.modelId as never, input as never, {
+              signal: budget.signal,
+            }) as Promise<unknown>)
+            return parseImageOutput(raw, { signal: budget.signal })
+          },
+          { model: target.modelId, alias: target.alias },
+        )
+        return {
+          ...media,
+          alias: target.alias,
+          model: target.modelId,
+          latency_ms: Date.now() - startedAt,
+        }
+      } finally {
+        budget.cleanup()
       }
     },
 
@@ -312,18 +683,32 @@ export function createWorkersAIService(
       const ai = assertReady(ctx, config)
       const target = resolveModelFromConfig(config, 'stt', req.model)
       const timeoutMs = clampTimeout(req.timeout_ms, config.defaultTimeoutMs)
-      const input = await buildSttInput(target.adapter, req, target.defaultParams, {
-        timeoutMs,
-        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-      })
+      const budget = createCallBudget(timeoutMs)
 
-      const raw = await runModel(ai, target.modelId, input, timeoutMs, target.alias)
-      const parsed = parseSttOutput(raw)
-      return {
-        ...parsed,
-        alias: target.alias,
-        model: target.modelId,
-        latency_ms: Date.now() - startedAt,
+      try {
+        const input = await buildSttInput(
+          target.adapter,
+          req,
+          target.defaultParams,
+          {
+            timeoutMs,
+            deadline: budget.deadline,
+            signal: budget.signal,
+            ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+          },
+          target.modelId,
+        )
+
+        const raw = await runModelWithBudget(ai, target.modelId, input, budget, target.alias)
+        const parsed = parseSttOutput(raw)
+        return {
+          ...parsed,
+          alias: target.alias,
+          model: target.modelId,
+          latency_ms: Date.now() - startedAt,
+        }
+      } finally {
+        budget.cleanup()
       }
     },
 
@@ -333,15 +718,29 @@ export function createWorkersAIService(
       const ai = assertReady(ctx, config)
       const target = resolveModelFromConfig(config, 'tts', req.model)
       const input = buildTtsInput(target.adapter, req, target.defaultParams)
+      const fallbackMime = resolveTtsFallbackMime(target.adapter, input)
       const timeoutMs = clampTimeout(req.timeout_ms, config.defaultTimeoutMs)
+      const budget = createCallBudget(timeoutMs)
 
-      const raw = await runModel(ai, target.modelId, input, timeoutMs, target.alias)
-      const media = await parseTtsOutput(raw)
-      return {
-        ...media,
-        alias: target.alias,
-        model: target.modelId,
-        latency_ms: Date.now() - startedAt,
+      try {
+        const media = await executeWithinBudget(
+          budget,
+          async () => {
+            const raw = await (ai.run(target.modelId as never, input as never, {
+              signal: budget.signal,
+            }) as Promise<unknown>)
+            return parseTtsOutput(raw, fallbackMime, { signal: budget.signal })
+          },
+          { model: target.modelId, alias: target.alias },
+        )
+        return {
+          ...media,
+          alias: target.alias,
+          model: target.modelId,
+          latency_ms: Date.now() - startedAt,
+        }
+      } finally {
+        budget.cleanup()
       }
     },
 
@@ -352,14 +751,19 @@ export function createWorkersAIService(
       const target = resolveModelFromConfig(config, 'embedding', req.model)
       const input = buildEmbedInput(req, target.defaultParams)
       const timeoutMs = clampTimeout(req.timeout_ms, config.defaultTimeoutMs)
+      const budget = createCallBudget(timeoutMs)
 
-      const raw = await runModel(ai, target.modelId, input, timeoutMs, target.alias)
-      const parsed = parseEmbedOutput(raw)
-      return {
-        ...parsed,
-        alias: target.alias,
-        model: target.modelId,
-        latency_ms: Date.now() - startedAt,
+      try {
+        const raw = await runModelWithBudget(ai, target.modelId, input, budget, target.alias)
+        const parsed = parseEmbedOutput(raw)
+        return {
+          ...parsed,
+          alias: target.alias,
+          model: target.modelId,
+          latency_ms: Date.now() - startedAt,
+        }
+      } finally {
+        budget.cleanup()
       }
     },
 
@@ -381,7 +785,12 @@ export function createWorkersAIService(
         throw new WorkersAIError('bad_request', 'raw() 的 input 必须是普通 JSON 对象')
       }
       const timeoutMs = clampTimeout(opts?.timeout_ms, config.defaultTimeoutMs)
-      return runModel(ai, modelId, input, timeoutMs)
+      const budget = createCallBudget(timeoutMs)
+      try {
+        return await runModelWithBudget(ai, modelId, input, budget)
+      } finally {
+        budget.cleanup()
+      }
     },
 
     async ping(opts?: { category?: ModelCategory; model?: string }): Promise<WorkersAIPingResult> {

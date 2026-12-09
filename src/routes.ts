@@ -1,6 +1,7 @@
 import type { Route, RouteInput } from '@qqbot/sdk'
 import {
   CONFIG_LIMITS,
+  isModelCategory,
   isRecord,
   loadConfig,
   normalizeConfig,
@@ -172,6 +173,40 @@ export function createRoutes(options: WorkersAIServiceOptions = {}): Route[] {
           adapters: ADAPTER_LABELS,
           limits: CONFIG_LIMITS,
           modelsByCategory: groupModelsByCategory(enabledModels),
+        })
+      }),
+    },
+    {
+      method: 'GET',
+      path: '/api/catalog',
+      auth: 'admin',
+      handler: handle(async ({ ctx, request }) => {
+        const url = new URL(request.url)
+        const rawCategory = url.searchParams.get('category')?.trim()
+        let category: ModelCategory | undefined
+        if (rawCategory && rawCategory !== 'all') {
+          if (!isModelCategory(rawCategory)) {
+            throw new RouteHttpError(400, `无效的模型类别：${rawCategory}`)
+          }
+          category = rawCategory
+        }
+        const search = url.searchParams.get('search')?.trim() || undefined
+        const hideExpParam = url.searchParams.get('hideExperimental')?.trim().toLowerCase()
+        const hideExperimental = hideExpParam === 'true' || hideExpParam === '1'
+        const includeDepParam = url.searchParams.get('includeDeprecated')?.trim().toLowerCase()
+        const includeDeprecated = includeDepParam === 'true' || includeDepParam === '1'
+
+        const service = createWorkersAIService(ctx, options)
+        const models = await service.discoverModels({
+          ...(category ? { category } : {}),
+          ...(search ? { search } : {}),
+          hideExperimental,
+          includeDeprecated,
+        })
+        return jsonResponse({
+          ok: true,
+          total: models.length,
+          models,
         })
       }),
     },

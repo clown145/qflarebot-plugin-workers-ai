@@ -16,7 +16,7 @@ function findRoute(method: string, path: string) {
 describe('admin routes & /wai command', () => {
   it('serves admin UI HTML and enforces auth: admin on every route', async () => {
     const routes = createRoutes()
-    expect(routes.length).toBeGreaterThanOrEqual(8)
+    expect(routes.length).toBeGreaterThanOrEqual(9)
     for (const r of routes) {
       expect(r.auth).toBe('admin')
     }
@@ -36,13 +36,24 @@ describe('admin routes & /wai command', () => {
     expect(html).toContain('/bridge.js')
   })
 
-  it('PAGE_HTML follows QFlareBot UI safety rules and has valid JS syntax', () => {
+  it('PAGE_HTML follows QFlareBot UI safety rules, uses <dialog>, strict MIME/base64 checks, and live catalog UI', () => {
     expect(PAGE_HTML).toContain('href="/tokens.css"')
     expect(PAGE_HTML).toContain("from '/bridge.js'")
     expect(PAGE_HTML).toContain("bridge.setTitle('Workers AI')")
     expect(PAGE_HTML).toContain('bridge.setDirty?.(')
     // 禁止任何 innerHTML / insertAdjacentHTML / document.write 拼接
     expect(PAGE_HTML).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/i)
+    // 禁止调用 sandbox 禁用的 window.confirm / alert / prompt，使用页内 <dialog>
+    expect(PAGE_HTML).not.toMatch(/\b(?:window\.)?(?:confirm|alert|prompt)\s*\(/)
+    expect(PAGE_HTML).toContain('<dialog id="confirmDialog"')
+    // 严格图片/音频 MIME 白名单（禁止 svg）与 Base64 正则校验
+    expect(PAGE_HTML).toContain('ALLOWED_IMAGE_MIMES')
+    expect(PAGE_HTML).toContain('ALLOWED_AUDIO_MIMES')
+    expect(PAGE_HTML).toContain('BASE64_PATTERN')
+    expect(PAGE_HTML).not.toContain('image/svg+xml')
+    // 实时官方模型目录面板
+    expect(PAGE_HTML).toContain('id="fetchCatalogBtn"')
+    expect(PAGE_HTML).toContain('/api/catalog')
     // 外链必须带 target="_blank" rel="noopener"
     const links = PAGE_HTML.match(/<a\b[^>]*>/g) ?? []
     for (const tag of links) {
@@ -56,6 +67,73 @@ describe('admin routes & /wai command', () => {
     expect(match).not.toBeNull()
     const scriptBody = match![1]!.replace(/^\s*import\s+.*$/gm, '')
     expect(() => new Function(scriptBody)).not.toThrow()
+  })
+
+  it('handles GET /api/catalog with filters, validation, and unbound/unsupported errors', async () => {
+    // 1) Unbound -> 503
+    const unboundCtx = createMockContext(plugin)
+    const unboundRes = await findRoute('GET', '/api/catalog').handler({
+      ctx: unboundCtx,
+      request: new Request('https://bot.example.com/p/workers-ai/api/catalog'),
+      params: {},
+      authenticated: true,
+    })
+    expect(unboundRes.status).toBe(503)
+
+    // 2) Invalid category -> 400
+    const badCatRes = await findRoute('GET', '/api/catalog').handler({
+      ctx: unboundCtx,
+      request: new Request('https://bot.example.com/p/workers-ai/api/catalog?category=invalid'),
+      params: {},
+      authenticated: true,
+    })
+    expect(badCatRes.status).toBe(400)
+
+    // 3) Missing ai.models() -> 400 unsupported
+    const noModelsCtx = createMockContext(plugin, { ai: { run: vi.fn() } as unknown as Ai })
+    const unsupRes = await findRoute('GET', '/api/catalog').handler({
+      ctx: noModelsCtx,
+      request: new Request('https://bot.example.com/p/workers-ai/api/catalog'),
+      params: {},
+      authenticated: true,
+    })
+    expect(unsupRes.status).toBe(400)
+    expect(((await unsupRes.json()) as { code: string }).code).toBe('unsupported')
+
+    // 4) Success with query params
+    const modelsMock = vi.fn(async () => [
+      {
+        id: 'm1',
+        source: 1,
+        name: '@cf/google/gemma-4-26b-a4b-it',
+        description: 'Gemma 4 vision chat model',
+        task: { id: 't1', name: 'Text Generation', description: '' },
+        tags: ['vision'],
+        properties: [{ property_id: 'function_calling', value: 'true' }],
+      },
+    ])
+    const boundCtx = createMockContext(plugin, {
+      ai: { run: vi.fn(), models: modelsMock } as unknown as Ai,
+    })
+    const okRes = await findRoute('GET', '/api/catalog').handler({
+      ctx: boundCtx,
+      request: new Request(
+        'https://bot.example.com/p/workers-ai/api/catalog?category=chat&search=gemma&hideExperimental=true',
+      ),
+      params: {},
+      authenticated: true,
+    })
+    expect(okRes.status).toBe(200)
+    const body = (await okRes.json()) as { ok: boolean; total: number; models: Array<{ modelId: string }> }
+    expect(body.ok).toBe(true)
+    expect(body.total).toBe(1)
+    expect(body.models[0]!.modelId).toBe('@cf/google/gemma-4-26b-a4b-it')
+    expect(modelsMock).toHaveBeenCalledWith({
+      per_page: 100,
+      page: 1,
+      hide_experimental: true,
+      search: 'gemma',
+    })
   })
 
   it('handles GET /api/state, PUT /api/config, and POST /api/config/reset', async () => {
@@ -79,7 +157,6 @@ describe('admin routes & /wai command', () => {
     expect(state.status.enabled).toBe(true)
     expect(state.modelsByCategory['chat']!.length).toBeGreaterThan(0)
 
-    // Save modified config
     const nextCfg = structuredClone(state.config)
     nextCfg.allowArbitraryModels = false
     nextCfg.defaultTimeoutMs = 12_000
@@ -99,7 +176,6 @@ describe('admin routes & /wai command', () => {
     expect(putData.status.allowArbitraryModels).toBe(false)
     expect(putData.status.defaultTimeoutMs).toBe(12_000)
 
-    // Reject invalid config with 400
     const badCfg = structuredClone(nextCfg)
     badCfg.defaultTimeoutMs = 100
     const badRes = await findRoute('PUT', '/api/config').handler({
@@ -114,7 +190,6 @@ describe('admin routes & /wai command', () => {
     })
     expect(badRes.status).toBe(400)
 
-    // Reset config
     const resetRes = await findRoute('POST', '/api/config/reset').handler({
       ctx,
       request: new Request('https://bot.example.com/p/workers-ai/api/config/reset', { method: 'POST' }),
@@ -126,13 +201,20 @@ describe('admin routes & /wai command', () => {
     expect(resetData.status.allowArbitraryModels).toBe(true)
   })
 
-  it('handles test endpoints: chat, image, tts, embed', async () => {
+  it('handles test endpoints: chat, image, tts (Aura 2), embed', async () => {
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
     const mp3Bytes = new Uint8Array([0x49, 0x44, 0x33, 0x04, 0x00])
     const ai = {
       run: vi.fn(async (model: string) => {
         if (model.includes('flux')) return { image: uint8ArrayToBase64(pngBytes) }
-        if (model.includes('melotts')) return { audio: uint8ArrayToBase64(mp3Bytes) }
+        if (model.includes('aura')) {
+          return new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(mp3Bytes)
+              c.close()
+            },
+          })
+        }
         if (model.includes('bge')) return { data: [[0.11, 0.22, 0.33, 0.44]] }
         return { response: 'Workers AI 正常运行！', usage: { prompt_tokens: 5, completion_tokens: 6, total_tokens: 11 } }
       }),
@@ -174,14 +256,15 @@ describe('admin routes & /wai command', () => {
       request: new Request('https://bot.example.com/p/workers-ai/api/test/tts', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text: '你好' }),
+        body: JSON.stringify({ text: 'Hello', speaker: 'luna' }),
       }),
       params: {},
       authenticated: true,
     })
     expect(ttsRes.status).toBe(200)
-    const ttsData = (await ttsRes.json()) as { ok: boolean; contentType: string }
+    const ttsData = (await ttsRes.json()) as { ok: boolean; contentType: string; model: string }
     expect(ttsData.ok).toBe(true)
+    expect(ttsData.model).toBe('@cf/deepgram/aura-2-en')
     expect(ttsData.contentType).toBe('audio/mpeg')
 
     const embedRes = await findRoute('POST', '/api/test/embed').handler({

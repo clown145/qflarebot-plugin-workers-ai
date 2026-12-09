@@ -32,6 +32,11 @@
       "auth": "admin"
     },
     {
+      "method": "GET",
+      "path": "/api/catalog",
+      "auth": "admin"
+    },
+    {
       "method": "PUT",
       "path": "/api/config",
       "auth": "admin"

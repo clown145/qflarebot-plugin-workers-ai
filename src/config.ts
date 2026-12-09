@@ -58,12 +58,15 @@ const VALID_CATEGORIES = new Set<string>(MODEL_CATEGORIES)
 const VALID_ADAPTERS = new Set<string>([
   'chat',
   'image-flux',
+  'image-flux2',
   'image-sdxl',
+  'edit-flux2',
   'edit-img2img',
   'edit-inpainting',
   'edit-b64',
   'stt-whisper-b64',
   'stt-whisper-bytes',
+  'stt-deepgram',
   'tts-melotts',
   'tts-aura',
   'embedding',
@@ -171,7 +174,7 @@ export function normalizeConfig(raw: unknown): StoredConfig {
       : CATEGORY_META[category].defaultAdapter
     const alias = typeof item['alias'] === 'string' ? item['alias'].trim() : ''
     const modelId = typeof item['modelId'] === 'string' ? item['modelId'].trim() : ''
-    const preset = findPresetByModelId(modelId)
+    const preset = findPresetByModelId(modelId, category)
     const label =
       typeof item['label'] === 'string' && item['label'].trim()
         ? item['label'].trim()

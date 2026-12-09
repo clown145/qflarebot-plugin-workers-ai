@@ -1,4 +1,12 @@
-import { assertSafeHttpsUrl, normalizeBinaryOutput, resolveBinaryInput, type FetchBinaryOptions } from './binary.js'
+import {
+  fetchBinaryUrl,
+  normalizeBinaryOutput,
+  resolveBinaryInput,
+  sniffMimeType,
+  stripDataUri,
+  uint8ArrayToBase64,
+  type FetchBinaryOptions,
+} from './binary.js'
 import { isRecord } from './config.js'
 import {
   WorkersAIError,
@@ -8,6 +16,7 @@ import {
   type WorkersAIChatResult,
   type WorkersAIContentPart,
   type WorkersAIEmbedRequest,
+  type WorkersAIFinishReason,
   type WorkersAIImageEditRequest,
   type WorkersAIImageRequest,
   type WorkersAISpeakRequest,
@@ -15,14 +24,29 @@ import {
   type WorkersAITranscribeRequest,
   type WorkersAITranscribeSegment,
   type WorkersAIUsage,
-  type WorkersAIFinishReason,
 } from './contract.js'
+
+const VALID_AURA_ENCODINGS = new Set([
+  'mp3',
+  'opus',
+  'aac',
+  'flac',
+  'linear16',
+  'mulaw',
+  'alaw',
+])
+
+const CONTAINERLESS_AURA_ENCODINGS = new Set(['mp3', 'aac', 'flac'])
 
 function pickFiniteNumber(...values: unknown[]): number | undefined {
   for (const v of values) {
     if (typeof v === 'number' && Number.isFinite(v)) return v
   }
   return undefined
+}
+
+function clampInt(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.floor(value)))
 }
 
 function mergeExtras(
@@ -42,11 +66,53 @@ function mergeExtras(
   return out
 }
 
+function extensionForImageMime(mime: string): string {
+  switch (mime) {
+    case 'image/jpeg':
+      return 'jpg'
+    case 'image/webp':
+      return 'webp'
+    case 'image/gif':
+      return 'gif'
+    case 'image/avif':
+      return 'avif'
+    default:
+      return 'png'
+  }
+}
+
+function isFlux2KleinModel(modelId?: string): boolean {
+  return typeof modelId === 'string' && modelId.toLowerCase().includes('flux-2-klein')
+}
+
+function buildFlux2MultipartPayload(
+  form: FormData,
+  extras: Record<string, unknown>,
+  skipKeys: readonly string[],
+): Record<string, unknown> {
+  const skip = new Set(skipKeys)
+  for (const [key, val] of Object.entries(extras)) {
+    if (skip.has(key) || val === undefined || val === null) continue
+    if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+      form.append(key, String(val))
+    }
+  }
+  const formResponse = new Response(form)
+  const contentType = formResponse.headers.get('content-type') || 'multipart/form-data'
+  return {
+    multipart: {
+      body: formResponse.body,
+      contentType,
+    },
+  }
+}
+
 // ---------- Chat 适配 ----------
 
-function convertMessageContent(
+async function convertMessageContent(
   parts: WorkersAIContentPart[],
-): string | Array<Record<string, unknown>> {
+  fetchOptions: FetchBinaryOptions,
+): Promise<string | Array<Record<string, unknown>>> {
   const hasNonText = parts.some((p) => p.type !== 'text')
   if (!hasNonText) {
     return parts
@@ -68,21 +134,32 @@ function convertMessageContent(
         if (trimmed.startsWith('data:')) {
           url = trimmed
         } else {
-          url = assertSafeHttpsUrl(trimmed).toString()
+          const fetched = await fetchBinaryUrl(trimmed, fetchOptions)
+          if (fetched.bytes.byteLength === 0) {
+            throw new WorkersAIError('bad_response', '远程图片内容为空')
+          }
+          const fallbackMime =
+            fetched.contentType && fetched.contentType.startsWith('image/')
+              ? fetched.contentType
+              : 'image/png'
+          const mime = sniffMimeType(fetched.bytes, fallbackMime)
+          url = `data:${mime};base64,${uint8ArrayToBase64(fetched.bytes)}`
         }
       } else if (part.data) {
-        const mime = part.media_type?.trim() || 'image/png'
-        url = `data:${mime};base64,${part.data.trim()}`
+        const { base64, contentType } = stripDataUri(part.data)
+        if (!base64) {
+          throw new WorkersAIError('bad_request', '图片 Base64 数据不能为空')
+        }
+        const mime = part.media_type?.trim() || contentType || 'image/png'
+        url = `data:${mime};base64,${base64}`
       }
       if (!url) {
         throw new WorkersAIError('bad_request', '图片内容片段缺少 url 或 data')
       }
+      // Workers AI 多模态对话仅支持 image_url.url（忽略 OpenAI 的 detail 字段）
       out.push({
         type: 'image_url',
-        image_url: {
-          url,
-          ...(part.detail ? { detail: part.detail } : {}),
-        },
+        image_url: { url },
       })
       continue
     }
@@ -94,7 +171,10 @@ function convertMessageContent(
   return out
 }
 
-function convertMessage(msg: WorkersAIChatMessage): Record<string, unknown> {
+async function convertMessage(
+  msg: WorkersAIChatMessage,
+  fetchOptions: FetchBinaryOptions,
+): Promise<Record<string, unknown>> {
   if (!isRecord(msg) || typeof msg.role !== 'string') {
     throw new WorkersAIError('bad_request', '对话消息格式无效，每条消息必须包含合法 role')
   }
@@ -106,8 +186,9 @@ function convertMessage(msg: WorkersAIChatMessage): Record<string, unknown> {
   if (typeof msg.content === 'string') {
     out['content'] = msg.content
   } else if (Array.isArray(msg.content)) {
-    out['content'] = convertMessageContent(msg.content)
-  } else if (!msg.tool_calls?.length) {
+    out['content'] = await convertMessageContent(msg.content, fetchOptions)
+  } else {
+    // Cloudflare Workers AI 校验 schema 要求每条消息始终带有 content（含 assistant tool_calls 轮次）
     out['content'] = ''
   }
 
@@ -129,16 +210,21 @@ function convertMessage(msg: WorkersAIChatMessage): Record<string, unknown> {
   return out
 }
 
-export function buildChatInput(
+export async function buildChatInput(
   req: WorkersAIChatRequest,
-  defaultParams?: Record<string, unknown>,
-): Record<string, unknown> {
+  defaultParams: Record<string, unknown> | undefined,
+  fetchOptions: FetchBinaryOptions,
+): Promise<Record<string, unknown>> {
   if (!Array.isArray(req.messages) || req.messages.length === 0) {
     throw new WorkersAIError('bad_request', 'messages 必须是非空数组')
   }
 
   const payload = mergeExtras(defaultParams, req.extra_body, ['messages', 'stream'])
-  payload['messages'] = req.messages.map(convertMessage)
+  const messages: Record<string, unknown>[] = []
+  for (const msg of req.messages) {
+    messages.push(await convertMessage(msg, fetchOptions))
+  }
+  payload['messages'] = messages
 
   const temperature = pickFiniteNumber(req.temperature)
   if (temperature !== undefined) payload['temperature'] = temperature
@@ -158,7 +244,7 @@ export function buildChatInput(
       type: 'function',
       function: {
         name: tool.name,
-        ...(tool.description ? { description: tool.description } : {}),
+        description: typeof tool.description === 'string' ? tool.description : '',
         parameters: tool.parameters ?? { type: 'object', properties: {} },
       },
     }))
@@ -315,12 +401,71 @@ export function buildImageInput(
   adapter: ModelAdapter,
   req: WorkersAIImageRequest,
   defaultParams?: Record<string, unknown>,
+  modelId?: string,
 ): Record<string, unknown> {
   const prompt = typeof req.prompt === 'string' ? req.prompt.trim() : ''
   if (!prompt) {
     throw new WorkersAIError('bad_request', '生图提示词 prompt 不能为空')
   }
 
+  // FLUX.1 schnell 严格仅接受 { prompt, steps? }（steps 范围 1–8）
+  if (adapter === 'image-flux') {
+    const extras = mergeExtras(defaultParams, req.extra_body, [
+      'prompt',
+      'width',
+      'height',
+      'seed',
+      'negative_prompt',
+      'guidance',
+      'num_steps',
+    ])
+    const steps = pickFiniteNumber(
+      req.steps,
+      extras['steps'],
+      defaultParams?.['steps'],
+      defaultParams?.['num_steps'],
+    )
+    delete extras['steps']
+    return {
+      ...extras,
+      prompt,
+      ...(steps !== undefined ? { steps: clampInt(steps, 1, 8) } : {}),
+    }
+  }
+
+  // FLUX.2 系列（flux-2-klein-9b / flux-2-klein-4b / flux-2-dev）：multipart FormData
+  if (adapter === 'image-flux2') {
+    const extras = mergeExtras(defaultParams, req.extra_body, ['prompt', 'input_image_0'])
+    const form = new FormData()
+    form.append('prompt', prompt)
+
+    const width = pickFiniteNumber(req.width, extras['width'])
+    const height = pickFiniteNumber(req.height, extras['height'])
+    const seed = pickFiniteNumber(req.seed, extras['seed'])
+    const steps = pickFiniteNumber(req.steps, extras['steps'], extras['num_steps'])
+    const guidance = pickFiniteNumber(req.guidance, extras['guidance'])
+
+    if (width !== undefined) form.append('width', String(Math.floor(width)))
+    if (height !== undefined) form.append('height', String(Math.floor(height)))
+    if (seed !== undefined) form.append('seed', String(Math.floor(seed)))
+    if (!isFlux2KleinModel(modelId)) {
+      if (steps !== undefined) form.append('steps', String(clampInt(steps, 1, 50)))
+      if (guidance !== undefined) form.append('guidance', String(guidance))
+    }
+
+    return buildFlux2MultipartPayload(form, extras, [
+      'prompt',
+      'width',
+      'height',
+      'seed',
+      'steps',
+      'num_steps',
+      'guidance',
+      'negative_prompt',
+    ])
+  }
+
+  // SDXL / Leonardo（num_steps 限制 [1, 20]）
   const payload = mergeExtras(defaultParams, req.extra_body, ['prompt'])
   payload['prompt'] = prompt
 
@@ -331,28 +476,23 @@ export function buildImageInput(
   if (height !== undefined) payload['height'] = Math.floor(height)
   if (seed !== undefined) payload['seed'] = Math.floor(seed)
 
-  if (adapter === 'image-flux') {
-    const steps = pickFiniteNumber(req.steps, payload['steps'], payload['num_steps'])
-    delete payload['num_steps']
-    if (steps !== undefined) payload['steps'] = Math.max(1, Math.floor(steps))
-  } else {
-    const numSteps = pickFiniteNumber(req.steps, payload['num_steps'], payload['steps'])
-    delete payload['steps']
-    if (numSteps !== undefined) payload['num_steps'] = Math.max(1, Math.floor(numSteps))
-    if (typeof req.negative_prompt === 'string' && req.negative_prompt.trim()) {
-      payload['negative_prompt'] = req.negative_prompt.trim()
-    }
-    const guidance = pickFiniteNumber(req.guidance)
-    if (guidance !== undefined) payload['guidance'] = guidance
+  const numSteps = pickFiniteNumber(req.steps, payload['num_steps'], payload['steps'])
+  delete payload['steps']
+  if (numSteps !== undefined) payload['num_steps'] = clampInt(numSteps, 1, 20)
+  if (typeof req.negative_prompt === 'string' && req.negative_prompt.trim()) {
+    payload['negative_prompt'] = req.negative_prompt.trim()
   }
+  const guidance = pickFiniteNumber(req.guidance)
+  if (guidance !== undefined) payload['guidance'] = guidance
 
   return payload
 }
 
-export async function parseImageOutput(raw: unknown) {
+export async function parseImageOutput(raw: unknown, opts?: { signal?: AbortSignal }) {
   return normalizeBinaryOutput(raw, {
     jsonFields: ['image'],
     fallbackMime: 'image/png',
+    ...(opts?.signal ? { signal: opts.signal } : {}),
   })
 }
 
@@ -363,6 +503,7 @@ export async function buildImageEditInput(
   req: WorkersAIImageEditRequest,
   defaultParams: Record<string, unknown> | undefined,
   fetchOptions: FetchBinaryOptions,
+  modelId?: string,
 ): Promise<Record<string, unknown>> {
   const prompt = typeof req.prompt === 'string' ? req.prompt.trim() : ''
   if (!prompt) {
@@ -370,6 +511,57 @@ export async function buildImageEditInput(
   }
   if (req.image === undefined || req.image === null) {
     throw new WorkersAIError('bad_request', '改图请求缺少输入图片 image')
+  }
+
+  if (adapter === 'edit-flux2') {
+    if (req.mask !== undefined) {
+      throw new WorkersAIError(
+        'unsupported',
+        'FLUX.2 模型不支持 mask 遮罩局部重绘，请省略 mask 使用自然语言描述编辑需求，或改用支持 inpainting 的模型',
+      )
+    }
+    const image = await resolveBinaryInput(req.image, fetchOptions)
+    const fallbackMime =
+      image.contentType && image.contentType.startsWith('image/') ? image.contentType : 'image/png'
+    const mime = sniffMimeType(image.bytes, fallbackMime)
+    const ext = extensionForImageMime(mime)
+
+    const extras = mergeExtras(defaultParams, req.extra_body, [
+      'prompt',
+      'image',
+      'image_b64',
+      'mask',
+      'input_image_0',
+    ])
+    const form = new FormData()
+    form.append('prompt', prompt)
+    form.append('input_image_0', new Blob([new Uint8Array(image.bytes)], { type: mime }), `input_image_0.${ext}`)
+
+    const width = pickFiniteNumber(req.width, extras['width'])
+    const height = pickFiniteNumber(req.height, extras['height'])
+    const seed = pickFiniteNumber(req.seed, extras['seed'])
+    const steps = pickFiniteNumber(req.steps, extras['steps'], extras['num_steps'])
+    const guidance = pickFiniteNumber(req.guidance, extras['guidance'])
+
+    if (width !== undefined) form.append('width', String(Math.floor(width)))
+    if (height !== undefined) form.append('height', String(Math.floor(height)))
+    if (seed !== undefined) form.append('seed', String(Math.floor(seed)))
+    if (!isFlux2KleinModel(modelId)) {
+      if (steps !== undefined) form.append('steps', String(clampInt(steps, 1, 50)))
+      if (guidance !== undefined) form.append('guidance', String(guidance))
+    }
+
+    return buildFlux2MultipartPayload(form, extras, [
+      'prompt',
+      'width',
+      'height',
+      'seed',
+      'steps',
+      'num_steps',
+      'guidance',
+      'strength',
+      'negative_prompt',
+    ])
   }
 
   const image = await resolveBinaryInput(req.image, fetchOptions)
@@ -382,11 +574,12 @@ export async function buildImageEditInput(
   const payload = mergeExtras(defaultParams, req.extra_body, ['prompt', 'image', 'image_b64', 'mask'])
   payload['prompt'] = prompt
 
-  if (adapter === 'edit-b64') {
-    payload['image_b64'] = image.base64
+  if (adapter === 'edit-inpainting') {
+    payload['image'] = Array.from(image.bytes)
     if (mask) payload['mask'] = Array.from(mask.bytes)
   } else {
-    payload['image'] = Array.from(image.bytes)
+    // 兼容 edit-img2img 与 edit-b64：优先传 image_b64 避免大体积 JSON 整数数组开销
+    payload['image_b64'] = image.base64
     if (mask) payload['mask'] = Array.from(mask.bytes)
   }
 
@@ -397,7 +590,7 @@ export async function buildImageEditInput(
   if (strength !== undefined) payload['strength'] = strength
   const numSteps = pickFiniteNumber(req.steps, payload['num_steps'], payload['steps'])
   delete payload['steps']
-  if (numSteps !== undefined) payload['num_steps'] = Math.max(1, Math.floor(numSteps))
+  if (numSteps !== undefined) payload['num_steps'] = clampInt(numSteps, 1, 20)
   const guidance = pickFiniteNumber(req.guidance)
   if (guidance !== undefined) payload['guidance'] = guidance
   const width = pickFiniteNumber(req.width)
@@ -417,7 +610,15 @@ export async function buildSttInput(
   req: WorkersAITranscribeRequest,
   defaultParams: Record<string, unknown> | undefined,
   fetchOptions: FetchBinaryOptions,
+  modelId?: string,
 ): Promise<Record<string, unknown>> {
+  if (modelId?.toLowerCase() === '@cf/deepgram/flux') {
+    throw new WorkersAIError(
+      'unsupported',
+      '模型 @cf/deepgram/flux 仅支持 WebSocket 实时流式识别，不支持同步 transcribe()，请改用 whisper-turbo 或 nova-3',
+      { model: modelId },
+    )
+  }
   if (req.audio === undefined || req.audio === null) {
     throw new WorkersAIError('bad_request', '语音识别请求缺少音频输入 audio')
   }
@@ -425,21 +626,38 @@ export async function buildSttInput(
   const audio = await resolveBinaryInput(req.audio, fetchOptions)
   const payload = mergeExtras(defaultParams, req.extra_body, ['audio'])
 
+  if (adapter === 'stt-deepgram') {
+    const fallbackMime =
+      audio.contentType && audio.contentType.startsWith('audio/') ? audio.contentType : 'audio/mpeg'
+    const contentType = sniffMimeType(audio.bytes, fallbackMime)
+    const body = new Response(new Uint8Array(audio.bytes)).body
+    payload['audio'] = { body, contentType }
+    if (typeof req.language === 'string' && req.language.trim()) {
+      payload['language'] = req.language.trim()
+    } else if (payload['language'] === undefined && payload['detect_language'] === undefined) {
+      payload['detect_language'] = true
+    }
+    return payload
+  }
+
   if (adapter === 'stt-whisper-b64') {
     payload['audio'] = audio.base64
     if (typeof req.vad_filter === 'boolean') payload['vad_filter'] = req.vad_filter
-  } else {
-    payload['audio'] = Array.from(audio.bytes)
+    if (typeof req.language === 'string' && req.language.trim()) {
+      payload['language'] = req.language.trim()
+    }
+    const initialPrompt = req.initial_prompt ?? req.prompt
+    if (typeof initialPrompt === 'string' && initialPrompt.trim()) {
+      payload['initial_prompt'] = initialPrompt.trim()
+    }
+    return payload
   }
 
-  if (typeof req.language === 'string' && req.language.trim()) {
-    payload['language'] = req.language.trim()
-  }
-  const initialPrompt = req.initial_prompt ?? req.prompt
-  if (typeof initialPrompt === 'string' && initialPrompt.trim()) {
-    payload['initial_prompt'] = initialPrompt.trim()
-  }
-
+  // stt-whisper-bytes（@cf/openai/whisper 仅接受 { audio: number[] }）
+  delete payload['language']
+  delete payload['initial_prompt']
+  delete payload['vad_filter']
+  payload['audio'] = Array.from(audio.bytes)
   return payload
 }
 
@@ -449,41 +667,66 @@ export function parseSttOutput(raw: unknown): {
   word_count?: number
   segments?: WorkersAITranscribeSegment[]
 } {
-  if (!isRecord(raw) || typeof raw['text'] !== 'string') {
-    throw new WorkersAIError('bad_response', '语音识别模型返回了无效响应（缺少 text 字段）')
+  if (!isRecord(raw)) {
+    throw new WorkersAIError('bad_response', '语音识别模型返回了非对象响应')
   }
 
-  const info = isRecord(raw['transcription_info']) ? raw['transcription_info'] : undefined
-  const language =
-    (typeof raw['language'] === 'string' && raw['language'].trim()) ||
-    (info && typeof info['language'] === 'string' && info['language'].trim()) ||
-    undefined
-  const wordCount = pickFiniteNumber(raw['word_count'])
+  // 1) Whisper 格式：{ text, transcription_info?, segments?, word_count? }
+  if (typeof raw['text'] === 'string') {
+    const info = isRecord(raw['transcription_info']) ? raw['transcription_info'] : undefined
+    const language =
+      (typeof raw['language'] === 'string' && raw['language'].trim()) ||
+      (info && typeof info['language'] === 'string' && info['language'].trim()) ||
+      undefined
+    const wordCount = pickFiniteNumber(raw['word_count'])
 
-  let segments: WorkersAITranscribeSegment[] | undefined
-  if (Array.isArray(raw['segments'])) {
-    const parsed: WorkersAITranscribeSegment[] = []
-    for (const seg of raw['segments']) {
-      if (!isRecord(seg) || typeof seg['text'] !== 'string') continue
-      const id = pickFiniteNumber(seg['id'])
-      const start = pickFiniteNumber(seg['start'])
-      const end = pickFiniteNumber(seg['end'])
-      parsed.push({
-        ...(id !== undefined ? { id } : {}),
-        ...(start !== undefined ? { start } : {}),
-        ...(end !== undefined ? { end } : {}),
-        text: seg['text'],
-      })
+    let segments: WorkersAITranscribeSegment[] | undefined
+    if (Array.isArray(raw['segments'])) {
+      const parsed: WorkersAITranscribeSegment[] = []
+      for (const seg of raw['segments']) {
+        if (!isRecord(seg) || typeof seg['text'] !== 'string') continue
+        const id = pickFiniteNumber(seg['id'])
+        const start = pickFiniteNumber(seg['start'])
+        const end = pickFiniteNumber(seg['end'])
+        parsed.push({
+          ...(id !== undefined ? { id } : {}),
+          ...(start !== undefined ? { start } : {}),
+          ...(end !== undefined ? { end } : {}),
+          text: seg['text'],
+        })
+      }
+      if (parsed.length > 0) segments = parsed
     }
-    if (parsed.length > 0) segments = parsed
+
+    return {
+      text: raw['text'],
+      ...(language ? { language } : {}),
+      ...(wordCount !== undefined ? { word_count: wordCount } : {}),
+      ...(segments ? { segments } : {}),
+    }
   }
 
-  return {
-    text: raw['text'],
-    ...(language ? { language } : {}),
-    ...(wordCount !== undefined ? { word_count: wordCount } : {}),
-    ...(segments ? { segments } : {}),
+  // 2) Deepgram Nova 3 格式：{ results: { channels: [{ detected_language?, alternatives: [{ transcript, words? }] }] } }
+  if (isRecord(raw['results']) && Array.isArray(raw['results']['channels'])) {
+    const firstChannel = raw['results']['channels'][0]
+    if (isRecord(firstChannel) && Array.isArray(firstChannel['alternatives'])) {
+      const firstAlt = firstChannel['alternatives'][0]
+      if (isRecord(firstAlt) && typeof firstAlt['transcript'] === 'string') {
+        const language =
+          typeof firstChannel['detected_language'] === 'string' && firstChannel['detected_language'].trim()
+            ? firstChannel['detected_language'].trim()
+            : undefined
+        const wordCount = Array.isArray(firstAlt['words']) ? firstAlt['words'].length : undefined
+        return {
+          text: firstAlt['transcript'],
+          ...(language ? { language } : {}),
+          ...(wordCount !== undefined ? { word_count: wordCount } : {}),
+        }
+      }
+    }
   }
+
+  throw new WorkersAIError('bad_response', '语音识别模型返回了无效响应（缺少 text 或 results.channels 字段）')
 }
 
 // ---------- 语音合成 (TTS) 适配 ----------
@@ -505,13 +748,40 @@ export function buildTtsInput(
     if (typeof speaker === 'string' && speaker.trim()) {
       payload['speaker'] = speaker.trim()
     }
-    if (typeof req.encoding === 'string' && req.encoding.trim()) {
-      payload['encoding'] = req.encoding.trim()
+
+    const rawEncoding =
+      typeof req.encoding === 'string' && req.encoding.trim()
+        ? req.encoding.trim().toLowerCase()
+        : typeof payload['encoding'] === 'string' && payload['encoding'].trim()
+          ? payload['encoding'].trim().toLowerCase()
+          : ''
+
+    if (rawEncoding) {
+      if (rawEncoding === 'wav') {
+        payload['encoding'] = 'linear16'
+        payload['container'] = 'wav'
+      } else if (rawEncoding === 'pcm') {
+        payload['encoding'] = 'linear16'
+        payload['container'] = 'none'
+      } else if (rawEncoding === 'ogg') {
+        payload['encoding'] = 'opus'
+        payload['container'] = 'ogg'
+      } else if (VALID_AURA_ENCODINGS.has(rawEncoding)) {
+        payload['encoding'] = rawEncoding
+        if (CONTAINERLESS_AURA_ENCODINGS.has(rawEncoding)) {
+          delete payload['container']
+        }
+      } else {
+        throw new WorkersAIError(
+          'bad_request',
+          `Deepgram Aura 不支持音频编码「${rawEncoding}」，可选值：mp3 / wav / pcm / ogg / opus / aac / flac / linear16 / mulaw / alaw`,
+        )
+      }
     }
     return payload
   }
 
-  // 默认 MeloTTS：{ prompt, lang? }
+  // 兼容 MeloTTS（自定义模型）：{ prompt, lang? }
   const payload = mergeExtras(defaultParams, req.extra_body, ['prompt'])
   payload['prompt'] = text
   if (typeof req.lang === 'string' && req.lang.trim()) {
@@ -522,10 +792,43 @@ export function buildTtsInput(
   return payload
 }
 
-export async function parseTtsOutput(raw: unknown) {
+export function resolveTtsFallbackMime(
+  adapter: ModelAdapter,
+  payload: Record<string, unknown>,
+): string {
+  if (adapter !== 'tts-aura') return 'audio/mpeg'
+  const container = typeof payload['container'] === 'string' ? payload['container'].toLowerCase() : ''
+  const encoding = typeof payload['encoding'] === 'string' ? payload['encoding'].toLowerCase() : ''
+  if (container === 'wav') return 'audio/wav'
+  if (container === 'ogg') return 'audio/ogg'
+  switch (encoding) {
+    case 'mp3':
+      return 'audio/mpeg'
+    case 'opus':
+      return 'audio/opus'
+    case 'aac':
+      return 'audio/aac'
+    case 'flac':
+      return 'audio/flac'
+    case 'linear16':
+      return 'audio/pcm'
+    case 'mulaw':
+    case 'alaw':
+      return 'audio/basic'
+    default:
+      return 'audio/mpeg'
+  }
+}
+
+export async function parseTtsOutput(
+  raw: unknown,
+  fallbackMime = 'audio/mpeg',
+  opts?: { signal?: AbortSignal },
+) {
   return normalizeBinaryOutput(raw, {
     jsonFields: ['audio'],
-    fallbackMime: 'audio/mpeg',
+    fallbackMime,
+    ...(opts?.signal ? { signal: opts.signal } : {}),
   })
 }
 

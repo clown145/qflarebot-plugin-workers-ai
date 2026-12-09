@@ -10,9 +10,47 @@ import {
 } from './config.js'
 import { MODEL_CATEGORIES } from './contract.js'
 import plugin from './index.js'
+import { MODEL_PRESETS, findPresetByModelId, inferAdapter } from './presets.js'
 
-describe('config persistence & validation', () => {
-  it('returns curated defaults lazily without writing to KV on read', async () => {
+const RETIRED_MODELS = [
+  '@cf/myshell-ai/melotts',
+  '@cf/runwayml/stable-diffusion-v1-5-img2img',
+  '@cf/runwayml/stable-diffusion-v1-5-inpainting',
+  '@cf/bytedance/stable-diffusion-xl-lightning',
+  '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+  '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
+  '@cf/google/gemma-3-12b-it',
+]
+
+describe('config persistence, presets & validation', () => {
+  it('excludes all 7 retired models from curated presets and infers adapters accurately', () => {
+    const presetIds = new Set<string>(MODEL_PRESETS.map((p) => p.modelId))
+    for (const retired of RETIRED_MODELS) {
+      expect(presetIds.has(retired), `retired model ${retired} must not be in MODEL_PRESETS`).toBe(false)
+    }
+
+    // Multi-category lookup distinguishes image vs image-edit for flux-2-klein-9b
+    const flux2Img = findPresetByModelId('@cf/black-forest-labs/flux-2-klein-9b', 'image')
+    const flux2Edit = findPresetByModelId('@cf/black-forest-labs/flux-2-klein-9b', 'image-edit')
+    expect(flux2Img?.adapter).toBe('image-flux2')
+    expect(flux2Edit?.adapter).toBe('edit-flux2')
+
+    // Adapter inference for arbitrary pass-through models
+    expect(inferAdapter('image', '@cf/black-forest-labs/flux-1-schnell')).toBe('image-flux')
+    expect(inferAdapter('image', '@cf/black-forest-labs/flux-2-dev')).toBe('image-flux2')
+    expect(inferAdapter('image', '@cf/black-forest-labs/flux-2-klein-4b')).toBe('image-flux2')
+    expect(inferAdapter('image', '@cf/leonardo/lucid-origin')).toBe('image-sdxl')
+    expect(inferAdapter('image-edit', '@cf/black-forest-labs/flux-2-klein-4b')).toBe('edit-flux2')
+    expect(inferAdapter('image-edit', '@cf/black-forest-labs/flux-2-dev')).toBe('edit-flux2')
+    expect(inferAdapter('stt', '@cf/deepgram/nova-3')).toBe('stt-deepgram')
+    expect(inferAdapter('stt', '@cf/openai/whisper-large-v3-turbo')).toBe('stt-whisper-b64')
+    expect(inferAdapter('stt', '@cf/openai/whisper')).toBe('stt-whisper-bytes')
+    expect(inferAdapter('tts', '@cf/deepgram/aura-2-en')).toBe('tts-aura')
+    expect(inferAdapter('tts', '@cf/deepgram/aura-2-es')).toBe('tts-aura')
+    expect(inferAdapter('tts', '@cf/myshell-ai/melotts')).toBe('tts-melotts')
+  })
+
+  it('returns curated active defaults lazily without writing to KV on read', async () => {
     const ctx = createMockContext(plugin)
     const loaded = await loadConfig(ctx)
 
@@ -21,6 +59,14 @@ describe('config persistence & validation', () => {
     expect(ctx.kv.data.size).toBe(0)
     expect(loaded.config.enabled).toBe(true)
     expect(validateConfig(loaded.config)).toEqual([])
+    expect(loaded.config.defaults).toEqual({
+      chat: 'llama-3.3-70b',
+      image: 'flux-schnell',
+      'image-edit': 'flux-2-klein-edit',
+      stt: 'whisper-turbo',
+      tts: 'aura-2-en',
+      embedding: 'bge-m3',
+    })
 
     for (const cat of MODEL_CATEGORIES) {
       expect(loaded.config.defaults[cat]).toBeTruthy()

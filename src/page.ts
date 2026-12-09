@@ -5,6 +5,7 @@
  * - 引入 /tokens.css（跟随面板主题与设计 token）与 /bridge.js（桥接鉴权与状态同步）
  * - 正常文档流，不套外层固定高度滚动容器
  * - 禁止向 innerHTML 拼任何字符串，所有动态节点全部通过 DOM API + textContent 构建
+ * - 禁止调用 window.confirm / alert / prompt（sandbox iframe 无 allow-modals），统一使用页内 <dialog>
  */
 export const PAGE_HTML = `<!doctype html>
 <html lang="zh-CN">
@@ -128,6 +129,17 @@ export const PAGE_HTML = `<!doctype html>
   .model-desc { font-size: var(--qb-text-xs); color: var(--qb-fg-muted); margin: 2px 0 0; }
   .model-controls { display: flex; align-items: center; gap: var(--qb-space-2); flex-wrap: wrap; }
 
+  .catalog-toolbar {
+    display: flex; align-items: center; gap: var(--qb-space-2); flex-wrap: wrap;
+    margin-bottom: var(--qb-space-3);
+  }
+  .catalog-toolbar .qb-input { flex: 1; min-width: 180px; }
+  .catalog-toolbar select.qb-input { flex: 0 1 180px; min-width: 140px; }
+  .check-inline {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: var(--qb-text-xs); color: var(--qb-fg-muted); cursor: pointer; user-select: none;
+  }
+
   .switch-row {
     display: flex; align-items: center; justify-content: space-between; gap: var(--qb-space-3);
     padding: var(--qb-space-3); border-radius: var(--qb-radius);
@@ -162,6 +174,21 @@ export const PAGE_HTML = `<!doctype html>
   }
   .ext-link { color: var(--qb-accent); text-decoration: none; font-weight: 500; }
   .ext-link:hover { text-decoration: underline; }
+
+  dialog.confirm-dialog {
+    padding: 0; border: 1px solid var(--qb-border-strong); border-radius: var(--qb-radius-lg);
+    background: var(--qb-surface); color: var(--qb-fg); box-shadow: var(--qb-shadow);
+    max-width: 420px; width: calc(100% - 32px);
+  }
+  dialog.confirm-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.45);
+  }
+  .confirm-dialog__body {
+    padding: var(--qb-space-4); display: grid; gap: var(--qb-space-3);
+  }
+  .confirm-dialog__title { margin: 0; font-size: var(--qb-text-base); font-weight: 650; }
+  .confirm-dialog__msg { margin: 0; font-size: var(--qb-text-sm); color: var(--qb-fg-muted); line-height: 1.55; }
+  .confirm-dialog__actions { display: flex; justify-content: flex-end; gap: var(--qb-space-2); }
 </style>
 </head>
 <body class="qb-page">
@@ -201,7 +228,7 @@ export const PAGE_HTML = `<!doctype html>
           <button type="button" id="refreshBtn" class="qb-btn qb-btn--sm">刷新状态</button>
         </div>
         <div class="notice" style="margin-bottom: var(--qb-space-3)">
-          <span>免费额度说明：Cloudflare Workers AI 免费套餐提供每日 <strong>10,000 Neurons</strong>，全机器人各插件共用。建议高并发场景优先选用轻量模型（如 Llama 3.1 8B / SDXL Lightning）。</span>
+          <span>免费额度说明：Cloudflare Workers AI 免费套餐提供每日 <strong>10,000 Neurons</strong>，全机器人各插件共用。建议高并发场景优先选用轻量模型（如 Llama 3.1 8B / FLUX.1 schnell）。</span>
           <a class="ext-link" href="https://developers.cloudflare.com/workers-ai/platform/pricing/" target="_blank" rel="noopener">查看定价文档</a>
         </div>
         <div class="stat-grid" id="statGrid"></div>
@@ -256,7 +283,7 @@ export const PAGE_HTML = `<!doctype html>
               <select id="imageModel" class="qb-input"></select>
             </div>
             <div class="field">
-              <label for="imageSteps">采样步数（可选）</label>
+              <label for="imageSteps">采样步数（可选，FLUX.1 为 1–8）</label>
               <input id="imageSteps" class="qb-input" type="number" min="1" max="50" placeholder="使用模型默认值" />
             </div>
           </div>
@@ -265,7 +292,7 @@ export const PAGE_HTML = `<!doctype html>
             <textarea id="imagePrompt" class="qb-input">A cozy cyberpunk tea shop on a rainy evening, neon reflections, warm lighting, high detail</textarea>
           </div>
           <div class="field">
-            <label for="imageNegPrompt">负面提示词（SDXL 类模型支持，可选）</label>
+            <label for="imageNegPrompt">负面提示词（Leonardo Phoenix 等支持，可选）</label>
             <input id="imageNegPrompt" class="qb-input" type="text" placeholder="例如：blurry, low quality, watermark" />
           </div>
           <div class="actions">
@@ -283,13 +310,13 @@ export const PAGE_HTML = `<!doctype html>
               <select id="ttsModel" class="qb-input"></select>
             </div>
             <div class="field">
-              <label for="ttsLang">语言 / 音色（MeloTTS 填 zh/en，Aura 填 luna 等）</label>
-              <input id="ttsLang" class="qb-input" type="text" value="zh" placeholder="zh / en / luna" />
+              <label for="ttsLang">音色 / 语言（Aura 填 luna / thalia / orion，MeloTTS 填 zh / en）</label>
+              <input id="ttsLang" class="qb-input" type="text" value="luna" placeholder="luna / thalia / orion" />
             </div>
           </div>
           <div class="field">
             <label for="ttsText">合成文本</label>
-            <textarea id="ttsText" class="qb-input">你好，欢迎使用 QFlareBot 的 Workers AI 语音合成能力。</textarea>
+            <textarea id="ttsText" class="qb-input">Hello, welcome to QFlareBot Workers AI text to speech.</textarea>
           </div>
           <div class="actions">
             <button type="button" id="runTtsBtn" class="qb-btn qb-btn--primary">合成试听</button>
@@ -324,7 +351,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
         <div class="card-head">
           <div>
             <h2 class="card-title">模型目录与别名管理</h2>
-            <p class="card-sub">开关内置预设模型、指定各类别默认别名，或添加自定义 @cf/... / @hf/... 模型。</p>
+            <p class="card-sub">开关内置现役预设模型、指定各类别默认别名，或添加自定义 @cf/... / @hf/... 模型。</p>
           </div>
           <div class="actions">
             <button type="button" id="addCustomBtn" class="qb-btn qb-btn--primary qb-btn--sm">+ 添加自定义模型</button>
@@ -378,6 +405,29 @@ Workers AI 提供全球边缘推理能力。</textarea>
         <div class="subtabs" id="catFilterBar"></div>
         <div class="model-list" id="modelList"></div>
       </div>
+
+      <!-- 官方实时模型目录面板 -->
+      <div class="qb-card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Cloudflare 官方模型目录（实时拉取）</h2>
+            <p class="card-sub">通过 ctx.ai.models() 直接拉取 Cloudflare 当前线上现役模型，新模型上线后可一键加入配置草稿。</p>
+          </div>
+          <button type="button" id="fetchCatalogBtn" class="qb-btn qb-btn--primary qb-btn--sm">刷新官方模型目录</button>
+        </div>
+        <div class="catalog-toolbar">
+          <input id="catalogSearch" class="qb-input" type="text" placeholder="搜索模型 ID 或关键词，如 llama / flux / gemma / aura" />
+          <select id="catalogCategory" class="qb-input"></select>
+          <label class="check-inline">
+            <input type="checkbox" id="catalogHideExp" class="toggle" />
+            <span>隐藏实验性模型</span>
+          </label>
+        </div>
+        <div id="catalogStatus" class="notice" style="margin-bottom: var(--qb-space-3)">
+          点击「刷新官方模型目录」即可向当前 Worker 实时拉取 Cloudflare Workers AI 最新可用模型。
+        </div>
+        <div class="model-list" id="catalogList"></div>
+      </div>
     </section>
 
     <!-- Tab 3: 设置与接入 -->
@@ -425,11 +475,37 @@ Workers AI 提供全球边缘推理能力。</textarea>
     </section>
   </div>
 
+  <!-- 页内确认弹窗（替代 sandbox 禁用的 window.confirm） -->
+  <dialog id="confirmDialog" class="confirm-dialog" aria-labelledby="confirmDialogTitle">
+    <div class="confirm-dialog__body">
+      <h3 id="confirmDialogTitle" class="confirm-dialog__title">确认操作</h3>
+      <p id="confirmDialogMsg" class="confirm-dialog__msg"></p>
+      <div class="confirm-dialog__actions">
+        <button type="button" id="confirmCancelBtn" class="qb-btn qb-btn--sm">取消</button>
+        <button type="button" id="confirmOkBtn" class="qb-btn qb-btn--danger qb-btn--sm">确认</button>
+      </div>
+    </div>
+  </dialog>
+
   <script type="module">
     import { createBridge } from '/bridge.js'
 
     const $ = (id) => document.getElementById(id)
     const CAT_ORDER = ['chat', 'image', 'image-edit', 'stt', 'tts', 'embedding']
+    const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'])
+    const ALLOWED_AUDIO_MIMES = new Set([
+      'audio/mpeg',
+      'audio/mp3',
+      'audio/wav',
+      'audio/x-wav',
+      'audio/ogg',
+      'audio/opus',
+      'audio/flac',
+      'audio/aac',
+      'audio/mp4',
+      'audio/webm',
+    ])
+    const BASE64_PATTERN = /^[A-Za-z0-9+/]+=*$/
 
     let bridge
     let serverState = null
@@ -440,6 +516,9 @@ Workers AI 提供全球边缘推理能力。</textarea>
     let activeTest = 'chat'
     let activeCategoryFilter = 'all'
     let editingIndex = -1
+    let catalogItems = []
+    let catalogLoaded = false
+    let confirmResolver = null
 
     function el(tag, attrs, children) {
       const node = document.createElement(tag)
@@ -464,6 +543,51 @@ Workers AI 提供全球边缘推理能力。</textarea>
 
     function cloneConfig(cfg) {
       return JSON.parse(JSON.stringify(cfg))
+    }
+
+    function defaultCapabilitiesFor(category, adapter) {
+      if (category === 'chat') return ['text']
+      if (category === 'image') return ['image']
+      if (category === 'image-edit') {
+        return adapter === 'edit-inpainting' ? ['image-edit', 'inpainting'] : ['image-edit']
+      }
+      return [category]
+    }
+
+    function openConfirmDialog({ title, message, confirmLabel }) {
+      const dlg = $('confirmDialog')
+      $('confirmDialogTitle').textContent = title || '确认操作'
+      $('confirmDialogMsg').textContent = message || ''
+      $('confirmOkBtn').textContent = confirmLabel || '确认'
+
+      if (confirmResolver) {
+        const prev = confirmResolver
+        confirmResolver = null
+        prev(false)
+      }
+
+      return new Promise((resolve) => {
+        confirmResolver = resolve
+        if (typeof dlg.showModal === 'function') {
+          if (!dlg.open) dlg.showModal()
+        } else {
+          dlg.setAttribute('open', '')
+        }
+      })
+    }
+
+    function finishConfirmDialog(accepted) {
+      const dlg = $('confirmDialog')
+      if (typeof dlg.close === 'function' && dlg.open) {
+        dlg.close()
+      } else {
+        dlg.removeAttribute('open')
+      }
+      if (confirmResolver) {
+        const resolve = confirmResolver
+        confirmResolver = null
+        resolve(Boolean(accepted))
+      }
     }
 
     function setDirtyState(nextDirty) {
@@ -554,11 +678,41 @@ Workers AI 提供全球边缘推理能力。</textarea>
       }
     }
 
+    function syncTtsInputsForSelectedModel() {
+      const alias = $('ttsModel').value
+      const info = (serverState?.modelsByCategory?.tts || []).find((m) => m.alias === alias)
+      const input = $('ttsLang')
+      if (!info) return
+      if (info.adapter === 'tts-melotts') {
+        input.placeholder = 'zh / en / jp'
+        if (!input.value.trim() || input.value === 'luna' || input.value === 'celeste') {
+          input.value = String(info.defaultParams?.lang || 'zh')
+        }
+      } else {
+        input.placeholder = 'luna / thalia / orion / celeste'
+        if (!input.value.trim() || input.value === 'zh' || input.value === 'en') {
+          input.value = String(info.defaultParams?.speaker || 'luna')
+        }
+      }
+    }
+
     function renderTestSelectors() {
       populateModelSelect('chatModel', 'chat')
       populateModelSelect('imageModel', 'image')
       populateModelSelect('ttsModel', 'tts')
       populateModelSelect('embedModel', 'embedding')
+      syncTtsInputsForSelectedModel()
+    }
+
+    function renderCatalogCategorySelect() {
+      const select = $('catalogCategory')
+      const prev = select.value || 'all'
+      const opts = [
+        el('option', { value: 'all', textContent: '全部类别' }),
+        ...CAT_ORDER.map((cat) => el('option', { value: cat, textContent: catFullLabel(cat) })),
+      ]
+      select.replaceChildren(...opts)
+      select.value = prev
     }
 
     function renderCategoryFilters() {
@@ -645,10 +799,16 @@ Workers AI 提供全球边缘推理能力。</textarea>
               textContent: '删除',
               onClick: () => {
                 draft.models.splice(idx, 1)
+                if (editingIndex === idx) {
+                  closeEditor()
+                } else if (editingIndex > idx) {
+                  editingIndex -= 1
+                }
                 ensureCategoryDefaultValid(m.category)
                 recomputeDirty()
                 renderCategoryFilters()
                 renderModelList()
+                if (catalogLoaded) renderCatalogList()
               },
             }),
           )
@@ -679,9 +839,232 @@ Workers AI 提供全球边缘推理能力。</textarea>
       })
 
       if (rows.length === 0) {
-        rows.push(el('div', { className: 'notice', textContent: '当前筛选下暂无模型条目，可点击右上角添加自定义模型。' }))
+        rows.push(el('div', { className: 'notice', textContent: '当前筛选下暂无模型条目，可点击右上角添加自定义模型或从下方官方目录一键添加。' }))
       }
       container.replaceChildren(...rows)
+    }
+
+    function makeUniqueAlias(preferred) {
+      const base = (preferred || 'model')
+        .toLowerCase()
+        .replace(/[^a-z0-9._:-]+/g, '-')
+        .replace(/^[^a-z0-9]+/, '')
+        .slice(0, 36) || 'model'
+      const used = new Set(draft.models.map((m) => m.alias))
+      if (!used.has(base)) return base
+      for (let i = 2; i < 100; i += 1) {
+        const candidate = (base + '-' + i).slice(0, 40)
+        if (!used.has(candidate)) return candidate
+      }
+      return (base.slice(0, 32) + '-' + Date.now().toString(36)).slice(0, 40)
+    }
+
+    function inferClientAdapter(category, modelId, recommended) {
+      if (recommended && serverState?.categories?.[category]?.adapters?.includes(recommended)) {
+        return recommended
+      }
+      const lower = String(modelId || '').toLowerCase()
+      if (category === 'image') {
+        if (lower.includes('flux-2')) return 'image-flux2'
+        return lower.includes('flux') ? 'image-flux' : 'image-sdxl'
+      }
+      if (category === 'image-edit') {
+        if (lower.includes('flux-2')) return 'edit-flux2'
+        return lower.includes('inpaint') ? 'edit-inpainting' : 'edit-img2img'
+      }
+      if (category === 'stt') {
+        if (lower.includes('nova')) return 'stt-deepgram'
+        return lower.includes('turbo') || lower.includes('large-v3') ? 'stt-whisper-b64' : 'stt-whisper-bytes'
+      }
+      if (category === 'tts') {
+        return lower.includes('melo') ? 'tts-melotts' : 'tts-aura'
+      }
+      return serverState?.categories?.[category]?.defaultAdapter || 'chat'
+    }
+
+    function addCatalogModelToDraft(item, targetCategory) {
+      if (!draft || !targetCategory) return
+      const exists = draft.models.some((m) => m.modelId === item.modelId && m.category === targetCategory)
+      if (exists) {
+        bridge.toast('该模型已在「' + catLabel(targetCategory) + '」配置中', 'info')
+        return
+      }
+      const limit = serverState?.limits?.maxModels || 64
+      if (draft.models.length >= limit) {
+        bridge.toast('模型数量已达上限（' + limit + ' 个），请先删除不用的自定义模型', 'warning')
+        return
+      }
+      const isSecondary = targetCategory !== item.category
+      const baseAlias = isSecondary ? item.suggestedAlias + '-' + targetCategory : item.suggestedAlias
+      const alias = makeUniqueAlias(baseAlias)
+      const adapter = inferClientAdapter(
+        targetCategory,
+        item.modelId,
+        isSecondary ? undefined : item.recommendedAdapter,
+      )
+      const capabilities = isSecondary
+        ? defaultCapabilitiesFor(targetCategory, adapter)
+        : (Array.isArray(item.capabilities) && item.capabilities.length > 0
+            ? [...item.capabilities]
+            : defaultCapabilitiesFor(targetCategory, adapter))
+      const label = (item.name || item.modelId).slice(0, 80)
+
+      draft.models.push({
+        alias,
+        modelId: item.modelId,
+        category: targetCategory,
+        adapter,
+        label,
+        ...(item.description ? { description: item.description.slice(0, 200) } : {}),
+        capabilities,
+        enabled: true,
+        isPreset: false,
+      })
+      if (!draft.defaults[targetCategory]) {
+        draft.defaults[targetCategory] = alias
+      }
+      recomputeDirty()
+      renderCategoryFilters()
+      renderModelList()
+      renderCatalogList()
+      bridge.toast('已将「' + alias + '」加入草稿，别忘了点击「保存配置」', 'success')
+    }
+
+    function renderCatalogList() {
+      const container = $('catalogList')
+      if (!catalogLoaded) {
+        container.replaceChildren()
+        return
+      }
+      if (!catalogItems.length) {
+        container.replaceChildren(
+          el('div', { className: 'notice', textContent: '当前筛选条件下未匹配到官方模型。' }),
+        )
+        return
+      }
+
+      const rows = catalogItems.map((item) => {
+        const primaryCat = item.category
+        const extraCats = Array.isArray(item.extraCategories) ? item.extraCategories : []
+        const isConfiguredPrimary = primaryCat
+          ? draft.models.some((m) => m.modelId === item.modelId && m.category === primaryCat)
+          : false
+
+        const badges = [
+          el('span', { className: 'model-name', textContent: item.modelId }),
+        ]
+        if (primaryCat) {
+          badges.push(el('span', { className: 'pill', textContent: catLabel(primaryCat) }))
+        } else if (item.task) {
+          badges.push(el('span', { className: 'pill', textContent: item.task }))
+        }
+        if (item.beta) badges.push(el('span', { className: 'pill pill--warn', textContent: 'Beta' }))
+        if (item.deprecationDate) {
+          badges.push(el('span', { className: 'pill pill--warn', textContent: '计划下线: ' + item.deprecationDate }))
+        }
+        if (isConfiguredPrimary) {
+          badges.push(el('span', { className: 'pill pill--ok', textContent: '已配置' }))
+        }
+        if (Array.isArray(item.capabilities)) {
+          for (const cap of item.capabilities) {
+            if (cap === 'vision' || cap === 'tools' || cap === 'reasoning') {
+              badges.push(el('span', { className: 'pill', textContent: cap }))
+            }
+          }
+        }
+
+        const infoChildren = [el('div', { className: 'model-top' }, badges)]
+        if (item.recommendedAdapter) {
+          infoChildren.push(
+            el('div', {
+              className: 'model-id',
+              textContent: '推荐适配器: ' + item.recommendedAdapter + ' · 建议别名: ' + item.suggestedAlias,
+            }),
+          )
+        }
+        if (item.description) {
+          infoChildren.push(el('div', { className: 'model-desc', textContent: item.description }))
+        }
+
+        const controls = []
+        if (primaryCat) {
+          controls.push(
+            el('button', {
+              type: 'button',
+              className: 'qb-btn qb-btn--sm' + (isConfiguredPrimary ? '' : ' qb-btn--primary'),
+              disabled: isConfiguredPrimary,
+              textContent: isConfiguredPrimary ? '已在配置中' : '+ 加入草稿',
+              onClick: () => addCatalogModelToDraft(item, primaryCat),
+            }),
+          )
+          for (const extraCat of extraCats) {
+            const extraConfigured = draft.models.some(
+              (m) => m.modelId === item.modelId && m.category === extraCat,
+            )
+            controls.push(
+              el('button', {
+                type: 'button',
+                className: 'qb-btn qb-btn--sm',
+                disabled: extraConfigured,
+                textContent: extraConfigured ? '已加为' + catLabel(extraCat) : '+ 加为' + catLabel(extraCat),
+                onClick: () => addCatalogModelToDraft(item, extraCat),
+              }),
+            )
+          }
+        } else {
+          controls.push(
+            el('span', { className: 'pill', textContent: '可通过 raw() 调用' }),
+          )
+        }
+
+        return el('div', { className: 'model-row' }, [
+          el('div', { className: 'model-info' }, infoChildren),
+          el('div', { className: 'model-controls' }, controls),
+        ])
+      })
+
+      container.replaceChildren(...rows)
+    }
+
+    async function fetchOfficialCatalog() {
+      const btn = $('fetchCatalogBtn')
+      const statusEl = $('catalogStatus')
+      btn.disabled = true
+      statusEl.className = 'notice'
+      statusEl.textContent = '正在向 Cloudflare Workers AI 拉取实时模型目录…'
+      try {
+        const params = new URLSearchParams()
+        const cat = $('catalogCategory').value
+        const search = $('catalogSearch').value.trim()
+        const hideExp = $('catalogHideExp').checked
+        if (cat && cat !== 'all') params.set('category', cat)
+        if (search) params.set('search', search)
+        if (hideExp) params.set('hideExperimental', 'true')
+        const qs = params.toString()
+        const res = await bridge.fetch('/api/catalog' + (qs ? '?' + qs : ''))
+        const data = await res.json().catch(() => null)
+        if (!res.ok || !data || !data.ok) {
+          catalogItems = []
+          catalogLoaded = false
+          statusEl.className = 'notice notice--warn'
+          statusEl.textContent = '拉取官方模型目录失败：' + ((data && data.error) || ('HTTP ' + res.status))
+          renderCatalogList()
+          return
+        }
+        catalogItems = Array.isArray(data.models) ? data.models : []
+        catalogLoaded = true
+        statusEl.className = 'notice'
+        statusEl.textContent = '已获取 ' + catalogItems.length + ' 个现役官方模型。点击「+ 加入草稿」后别忘了保存配置。'
+        renderCatalogList()
+      } catch (err) {
+        catalogItems = []
+        catalogLoaded = false
+        statusEl.className = 'notice notice--warn'
+        statusEl.textContent = '拉取官方模型目录失败：' + (err instanceof Error ? err.message : String(err))
+        renderCatalogList()
+      } finally {
+        btn.disabled = false
+      }
     }
 
     function populateEditorAdapters(category, selectedAdapter) {
@@ -773,10 +1156,16 @@ Workers AI 提供全球边缘推理能力。</textarea>
         }
       }
 
-      if (editingIndex >= 0) {
+      if (editingIndex >= 0 && editingIndex < draft.models.length) {
         const old = draft.models[editingIndex]
         const prevAlias = old.alias
         const prevCategory = old.category
+        const categoryChanged = prevCategory !== category
+        const editAdapterChanged = category === 'image-edit' && old.adapter !== adapter
+        const nextCapabilities =
+          categoryChanged || editAdapterChanged
+            ? defaultCapabilitiesFor(category, adapter)
+            : old.capabilities
         draft.models[editingIndex] = {
           ...old,
           category,
@@ -784,6 +1173,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
           alias,
           label,
           modelId,
+          capabilities: nextCapabilities,
           ...(description ? { description } : { description: undefined }),
           ...(defaultParams ? { defaultParams } : { defaultParams: undefined }),
         }
@@ -800,7 +1190,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
           adapter,
           label,
           ...(description ? { description } : {}),
-          capabilities: [category === 'chat' ? 'text' : category],
+          capabilities: defaultCapabilitiesFor(category, adapter),
           ...(defaultParams ? { defaultParams } : {}),
           enabled: true,
           isPreset: false,
@@ -812,6 +1202,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
       recomputeDirty()
       renderCategoryFilters()
       renderModelList()
+      if (catalogLoaded) renderCatalogList()
       bridge.toast('已更新到草稿，别忘了点击「保存配置」', 'info')
     }
 
@@ -847,16 +1238,19 @@ Workers AI 提供全球边缘推理能力。</textarea>
           ].join('\\n'),
         },
         {
-          title: '2. 文生图 / 语音合成 / 文本向量',
+          title: '2. 文生图 / 改图 / 语音合成 / 实时目录发现',
           code: [
-            '// 文生图（自动适配 Flux JSON 与 SDXL 二进制流，返回统一 base64）',
+            '// 文生图（FLUX.1 schnell / FLUX.2 / Leonardo，统一返回 base64）',
             "const img = await wai.generateImage({ prompt: 'a cute fox in watercolor' })",
             '',
-            '// 语音合成（MeloTTS / Deepgram Aura）',
-            "const audio = await wai.speak({ text: '你好世界', lang: 'zh' })",
+            '// 改图（FLUX.2 Multipart，支持 HTTPS URL / Uint8Array / Base64）',
+            "const edited = await wai.editImage({ prompt: 'turn into cyberpunk style', image: { url: 'https://example.com/photo.png' } })",
             '',
-            '// 文本向量（BGE-M3）',
-            "const emb = await wai.embed({ text: ['文本 A', '文本 B'] })",
+            '// 语音合成（Deepgram Aura 2）',
+            "const audio = await wai.speak({ text: 'Hello from Workers AI', speaker: 'luna', encoding: 'mp3' })",
+            '',
+            '// 实时拉取官方现役模型目录（ctx.ai.models()）',
+            "const catalog = await wai.discoverModels({ category: 'chat' })",
           ].join('\\n'),
         },
       ]
@@ -891,8 +1285,10 @@ Workers AI 提供全球边缘推理能力。</textarea>
       renderHeader()
       renderOverviewStats()
       renderTestSelectors()
+      renderCatalogCategorySelect()
       renderCategoryFilters()
       renderModelList()
+      if (catalogLoaded) renderCatalogList()
       renderSettings()
     }
 
@@ -947,7 +1343,12 @@ Workers AI 提供全球边缘推理能力。</textarea>
     }
 
     async function resetToDefault() {
-      if (!confirm('确认恢复为内置默认配置？所有自定义模型与设置将被清空。')) return
+      const confirmed = await openConfirmDialog({
+        title: '恢复默认配置',
+        message: '确认恢复为内置默认配置？所有自定义模型、别名修改与全局设置将被清空。',
+        confirmLabel: '确认恢复',
+      })
+      if (!confirmed) return
       const btn = $('resetBtn')
       btn.disabled = true
       try {
@@ -1040,17 +1441,25 @@ Workers AI 提供全球边缘推理能力。</textarea>
           status.textContent = '失败：' + ((data && data.error) || ('HTTP ' + res.status))
           return
         }
+        const rawMime = typeof data.contentType === 'string'
+          ? data.contentType.split(';')[0].trim().toLowerCase()
+          : ''
+        if (!ALLOWED_IMAGE_MIMES.has(rawMime)) {
+          status.textContent = '失败：不支持或不安全的图片格式（' + (rawMime || 'unknown') + '）'
+          return
+        }
+        if (typeof data.base64 !== 'string' || !data.base64 || !BASE64_PATTERN.test(data.base64)) {
+          status.textContent = '失败：模型返回的图片 Base64 数据无效'
+          return
+        }
         status.textContent = data.latency_ms + ' ms · ' + (data.byteSize / 1024).toFixed(1) + ' KB'
-        const mime = typeof data.contentType === 'string' && data.contentType.startsWith('image/')
-          ? data.contentType
-          : 'image/png'
         const img = document.createElement('img')
         img.className = 'result-img'
         img.alt = 'Workers AI 生图结果'
-        img.src = 'data:' + mime + ';base64,' + data.base64
+        img.src = 'data:' + rawMime + ';base64,' + data.base64
         const meta = el('div', {
           className: 'result-meta',
-          textContent: data.alias + ' (' + data.model + ') · ' + data.latency_ms + ' ms · ' + (data.byteSize / 1024).toFixed(1) + ' KB · ' + mime,
+          textContent: data.alias + ' (' + data.model + ') · ' + data.latency_ms + ' ms · ' + (data.byteSize / 1024).toFixed(1) + ' KB · ' + rawMime,
         })
         box.replaceChildren(meta, img)
         box.classList.remove('hidden')
@@ -1074,9 +1483,9 @@ Workers AI 提供全球边缘推理能力。</textarea>
         const payload = {
           model: alias,
           text: $('ttsText').value.trim(),
-          ...(modelInfo?.adapter === 'tts-aura'
-            ? { speaker: langOrSpeaker || undefined }
-            : { lang: langOrSpeaker || undefined }),
+          ...(modelInfo?.adapter === 'tts-melotts'
+            ? { lang: langOrSpeaker || undefined }
+            : { speaker: langOrSpeaker || undefined }),
         }
         const res = await bridge.fetch('/api/test/tts', {
           method: 'POST',
@@ -1088,17 +1497,25 @@ Workers AI 提供全球边缘推理能力。</textarea>
           status.textContent = '失败：' + ((data && data.error) || ('HTTP ' + res.status))
           return
         }
+        const rawMime = typeof data.contentType === 'string'
+          ? data.contentType.split(';')[0].trim().toLowerCase()
+          : ''
+        if (!ALLOWED_AUDIO_MIMES.has(rawMime)) {
+          status.textContent = '失败：不支持的音频格式（' + (rawMime || 'unknown') + '）'
+          return
+        }
+        if (typeof data.base64 !== 'string' || !data.base64 || !BASE64_PATTERN.test(data.base64)) {
+          status.textContent = '失败：模型返回的音频 Base64 数据无效'
+          return
+        }
         status.textContent = data.latency_ms + ' ms · ' + (data.byteSize / 1024).toFixed(1) + ' KB'
-        const mime = typeof data.contentType === 'string' && data.contentType.startsWith('audio/')
-          ? data.contentType
-          : 'audio/mpeg'
         const audio = document.createElement('audio')
         audio.className = 'result-audio'
         audio.controls = true
-        audio.src = 'data:' + mime + ';base64,' + data.base64
+        audio.src = 'data:' + rawMime + ';base64,' + data.base64
         const meta = el('div', {
           className: 'result-meta',
-          textContent: data.alias + ' (' + data.model + ') · ' + data.latency_ms + ' ms · ' + (data.byteSize / 1024).toFixed(1) + ' KB · ' + mime,
+          textContent: data.alias + ' (' + data.model + ') · ' + data.latency_ms + ' ms · ' + (data.byteSize / 1024).toFixed(1) + ' KB · ' + rawMime,
         })
         box.replaceChildren(meta, audio)
         box.classList.remove('hidden')
@@ -1171,6 +1588,16 @@ Workers AI 提供全球边缘推理能力。</textarea>
         })
       })
 
+      $('confirmCancelBtn').addEventListener('click', () => finishConfirmDialog(false))
+      $('confirmOkBtn').addEventListener('click', () => finishConfirmDialog(true))
+      $('confirmDialog').addEventListener('cancel', (ev) => {
+        ev.preventDefault()
+        finishConfirmDialog(false)
+      })
+      $('confirmDialog').addEventListener('click', (ev) => {
+        if (ev.target === $('confirmDialog')) finishConfirmDialog(false)
+      })
+
       $('refreshBtn').addEventListener('click', () => loadState(true))
       $('saveBtn').addEventListener('click', saveDraft)
       $('discardBtn').addEventListener('click', () => {
@@ -1187,6 +1614,22 @@ Workers AI 提供全球边缘推理能力。</textarea>
       $('closeEditorBtn').addEventListener('click', closeEditor)
       $('applyEditorBtn').addEventListener('click', applyEditor)
       $('edCategory').addEventListener('change', () => populateEditorAdapters($('edCategory').value))
+
+      $('fetchCatalogBtn').addEventListener('click', fetchOfficialCatalog)
+      $('catalogCategory').addEventListener('change', () => {
+        if (catalogLoaded) fetchOfficialCatalog()
+      })
+      $('catalogHideExp').addEventListener('change', () => {
+        if (catalogLoaded) fetchOfficialCatalog()
+      })
+      $('catalogSearch').addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault()
+          fetchOfficialCatalog()
+        }
+      })
+
+      $('ttsModel').addEventListener('change', syncTtsInputsForSelectedModel)
 
       $('cfgEnabled').addEventListener('change', () => {
         draft.enabled = $('cfgEnabled').checked

@@ -1,8 +1,28 @@
 import type { ModelAdapter, ModelCapability, ModelCategory } from './contract.js'
 
+/**
+ * 显式排除 Cloudflare 已退役 / 不可用的旧模型 ID，防止误写回内置预设。
+ */
+type RetiredModelIds =
+  | '@cf/myshell-ai/melotts'
+  | '@cf/runwayml/stable-diffusion-v1-5-img2img'
+  | '@cf/runwayml/stable-diffusion-v1-5-inpainting'
+  | '@cf/bytedance/stable-diffusion-xl-lightning'
+  | '@cf/stabilityai/stable-diffusion-xl-base-1.0'
+  | '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b'
+  | '@cf/google/gemma-3-12b-it'
+
+/**
+ * 编译期强校验的预设模型 ID 类型：基于 `@cloudflare/workers-types` 的 `keyof AiModels`，
+ * 排除已下线旧模型，并白名单放行线上现役但类型暂未收录的 `@cf/meta/llama-3.1-8b-instruct-fast`。
+ */
+export type PresetModelId =
+  | Exclude<keyof AiModels, RetiredModelIds>
+  | '@cf/meta/llama-3.1-8b-instruct-fast'
+
 export interface ModelPreset {
   alias: string
-  modelId: string
+  modelId: PresetModelId
   category: ModelCategory
   adapter: ModelAdapter
   label: string
@@ -26,26 +46,26 @@ export const CATEGORY_META: Record<
   image: {
     label: '文生图',
     shortLabel: '生图',
-    adapters: ['image-flux', 'image-sdxl'],
+    adapters: ['image-flux', 'image-flux2', 'image-sdxl'],
     defaultAdapter: 'image-flux',
   },
   'image-edit': {
     label: '改图 / 局部重绘',
     shortLabel: '改图',
-    adapters: ['edit-img2img', 'edit-inpainting', 'edit-b64'],
-    defaultAdapter: 'edit-img2img',
+    adapters: ['edit-flux2', 'edit-img2img', 'edit-inpainting', 'edit-b64'],
+    defaultAdapter: 'edit-flux2',
   },
   stt: {
     label: '语音识别 (STT)',
     shortLabel: '识别',
-    adapters: ['stt-whisper-b64', 'stt-whisper-bytes'],
+    adapters: ['stt-whisper-b64', 'stt-whisper-bytes', 'stt-deepgram'],
     defaultAdapter: 'stt-whisper-b64',
   },
   tts: {
     label: '语音合成 (TTS)',
     shortLabel: '合成',
-    adapters: ['tts-melotts', 'tts-aura'],
-    defaultAdapter: 'tts-melotts',
+    adapters: ['tts-aura', 'tts-melotts'],
+    defaultAdapter: 'tts-aura',
   },
   embedding: {
     label: '文本向量',
@@ -57,21 +77,24 @@ export const CATEGORY_META: Record<
 
 export const ADAPTER_LABELS: Record<ModelAdapter, string> = {
   chat: 'Chat 通用（兼容 OpenAI / Legacy 响应）',
-  'image-flux': 'Flux（JSON base64 返回，steps 参数）',
-  'image-sdxl': 'SDXL / Lightning（二进制流返回，num_steps 参数）',
-  'edit-img2img': 'SD 图生图（image 字节数组，二进制流返回）',
-  'edit-inpainting': 'SD 局部重绘（image + mask 字节数组）',
-  'edit-b64': 'Base64 改图（image_b64 参数）',
-  'stt-whisper-b64': 'Whisper Turbo（audio Base64 字符串）',
+  'image-flux': 'FLUX.1（JSON base64 返回，仅 prompt + steps [1–8]）',
+  'image-flux2': 'FLUX.2（Multipart FormData 输入，JSON base64 返回）',
+  'image-sdxl': 'SDXL / Leonardo（num_steps [1–20] + guidance，兼容流与 JSON 返回）',
+  'edit-flux2': 'FLUX.2 改图（Multipart input_image_0 + prompt，JSON base64 返回）',
+  'edit-img2img': '兼容图生图（image_b64 参数，用于自定义模型）',
+  'edit-inpainting': '兼容局部重绘（image + mask 字节数组，用于自定义模型）',
+  'edit-b64': 'Base64 改图（image_b64 参数，用于自定义模型）',
+  'stt-whisper-b64': 'Whisper Turbo（audio Base64 字符串 + language / vad_filter）',
   'stt-whisper-bytes': 'Whisper 基础版（audio 字节数组）',
-  'tts-melotts': 'MeloTTS（prompt + lang，JSON audio 返回）',
-  'tts-aura': 'Deepgram Aura（text + speaker，音频流返回）',
-  embedding: 'BGE 向量（text -> data[][]）',
+  'stt-deepgram': 'Deepgram Nova（audio 流 + contentType）',
+  'tts-aura': 'Deepgram Aura（text + speaker + encoding/container，音频流返回）',
+  'tts-melotts': '兼容 MeloTTS（prompt + lang，用于自定义模型）',
+  embedding: '文本向量（text -> data[][]）',
 }
 
 /**
- * 精选 Cloudflare Workers AI 官方模型预设目录。
- * 每个主要类别默认启用至少 1 个推荐模型并设为该类别默认别名。
+ * 精选 Cloudflare Workers AI 现役官方模型预设目录。
+ * 所有 modelId 均受 `PresetModelId` 编译期校验，每个主要类别默认启用至少 1 个推荐模型。
  */
 export const MODEL_PRESETS: readonly ModelPreset[] = [
   // ---- 对话 / LLM ----
@@ -99,6 +122,17 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     defaultEnabled: true,
   },
   {
+    alias: 'gemma-4-26b',
+    modelId: '@cf/google/gemma-4-26b-a4b-it',
+    category: 'chat',
+    adapter: 'chat',
+    label: 'Gemma 4 26B A4B IT',
+    description: 'Google 多模态 MoE 模型（4B 激活参数），原生支持图文理解、推理与工具调用',
+    capabilities: ['text', 'vision', 'tools', 'json', 'reasoning'],
+    defaultParams: { max_tokens: 1024 },
+    defaultEnabled: true,
+  },
+  {
     alias: 'qwen-coder-32b',
     modelId: '@cf/qwen/qwen2.5-coder-32b-instruct',
     category: 'chat',
@@ -110,24 +144,13 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     defaultEnabled: false,
   },
   {
-    alias: 'gemma-3-12b',
-    modelId: '@cf/google/gemma-3-12b-it',
+    alias: 'qwen3-30b',
+    modelId: '@cf/qwen/qwen3-30b-a3b-fp8',
     category: 'chat',
     adapter: 'chat',
-    label: 'Gemma 3 12B IT',
-    description: 'Google 多模态对话模型，支持图文理解与多语言对话',
-    capabilities: ['text', 'vision', 'json'],
-    defaultParams: { max_tokens: 1024 },
-    defaultEnabled: false,
-  },
-  {
-    alias: 'deepseek-r1-32b',
-    modelId: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
-    category: 'chat',
-    adapter: 'chat',
-    label: 'DeepSeek R1 Distill Qwen 32B',
-    description: '支持深度思考链路输出，适合复杂推理与数学/逻辑任务',
-    capabilities: ['text', 'reasoning'],
+    label: 'Qwen 3 30B A3B FP8',
+    description: '通义千问 3 MoE 推理模型，支持复杂逻辑推理、工具调用与多语言对话',
+    capabilities: ['text', 'tools', 'json', 'reasoning'],
     defaultParams: { max_tokens: 2048 },
     defaultEnabled: false,
   },
@@ -139,57 +162,68 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     category: 'image',
     adapter: 'image-flux',
     label: 'FLUX.1 [schnell]',
-    description: 'Black Forest Labs 极速文生图模型，4 步即可出图，质量出色',
+    description: 'Black Forest Labs 极速文生图模型，4 步即可出图，质量出色且开销低',
     capabilities: ['image'],
     defaultParams: { steps: 4 },
     defaultEnabled: true,
     isCategoryDefault: true,
   },
   {
-    alias: 'sdxl-lightning',
-    modelId: '@cf/bytedance/stable-diffusion-xl-lightning',
+    alias: 'flux-2-klein',
+    modelId: '@cf/black-forest-labs/flux-2-klein-9b',
     category: 'image',
-    adapter: 'image-sdxl',
-    label: 'SDXL Lightning',
-    description: '字节跳动蒸馏加速版 SDXL，4 步极速生成，支持负面提示词',
+    adapter: 'image-flux2',
+    label: 'FLUX.2 [klein] 9B',
+    description: 'Black Forest Labs 新一代 FLUX.2 蒸馏模型，支持宽高定制与高质量快速出图',
     capabilities: ['image'],
-    defaultParams: { num_steps: 4 },
+    defaultParams: { width: 1024, height: 1024 },
     defaultEnabled: true,
   },
   {
-    alias: 'sdxl-base',
-    modelId: '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+    alias: 'lucid-origin',
+    modelId: '@cf/leonardo/lucid-origin',
     category: 'image',
     adapter: 'image-sdxl',
-    label: 'SDXL Base 1.0',
-    description: '经典 Stable Diffusion XL 基础模型，支持宽高、步数与引导系数',
+    label: 'Leonardo Lucid Origin',
+    description: 'Leonardo 现役高细节文生图模型，支持宽高、步数与引导系数调节',
     capabilities: ['image'],
-    defaultParams: { num_steps: 20, guidance: 7.5 },
+    defaultParams: { num_steps: 20, guidance: 4.5 },
+    defaultEnabled: false,
+  },
+  {
+    alias: 'phoenix-1.0',
+    modelId: '@cf/leonardo/phoenix-1.0',
+    category: 'image',
+    adapter: 'image-sdxl',
+    label: 'Leonardo Phoenix 1.0',
+    description: 'Leonardo 提示词遵循能力出色的文生图模型，支持负面提示词',
+    capabilities: ['image'],
+    defaultParams: { num_steps: 20, guidance: 2 },
     defaultEnabled: false,
   },
 
-  // ---- 改图 / 局部重绘 ----
+  // ---- 改图 / 图像编辑 ----
   {
-    alias: 'sd-img2img',
-    modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+    alias: 'flux-2-klein-edit',
+    modelId: '@cf/black-forest-labs/flux-2-klein-9b',
     category: 'image-edit',
-    adapter: 'edit-img2img',
-    label: 'SD 1.5 Img2Img',
-    description: '基于原图与提示词进行风格迁移与重绘，通过 strength 控制变化幅度',
+    adapter: 'edit-flux2',
+    label: 'FLUX.2 [klein] 9B 改图',
+    description: '基于原图（input_image_0）与自然语言指令快速重绘、换装与风格迁移',
     capabilities: ['image-edit'],
-    defaultParams: { strength: 0.75, num_steps: 20 },
+    defaultParams: { width: 1024, height: 1024 },
     defaultEnabled: true,
     isCategoryDefault: true,
   },
   {
-    alias: 'sd-inpainting',
-    modelId: '@cf/runwayml/stable-diffusion-v1-5-inpainting',
+    alias: 'flux-2-dev-edit',
+    modelId: '@cf/black-forest-labs/flux-2-dev',
     category: 'image-edit',
-    adapter: 'edit-inpainting',
-    label: 'SD 1.5 Inpainting',
-    description: '配合遮罩图（mask）对原图指定区域进行局部替换与修补',
-    capabilities: ['image-edit', 'inpainting'],
-    defaultParams: { strength: 0.85, num_steps: 20 },
+    adapter: 'edit-flux2',
+    label: 'FLUX.2 [dev] 改图',
+    description: 'FLUX.2 完整版高质量图像编辑模型，支持自定义采样步数与精细构图控制',
+    capabilities: ['image-edit'],
+    defaultParams: { width: 1024, height: 1024, steps: 20 },
     defaultEnabled: false,
   },
 
@@ -215,17 +249,27 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     capabilities: ['stt'],
     defaultEnabled: false,
   },
+  {
+    alias: 'nova-3',
+    modelId: '@cf/deepgram/nova-3',
+    category: 'stt',
+    adapter: 'stt-deepgram',
+    label: 'Deepgram Nova 3',
+    description: 'Deepgram 新一代高精度语音识别模型，支持多语种自动检测与智能标点',
+    capabilities: ['stt'],
+    defaultEnabled: false,
+  },
 
   // ---- 语音合成 (TTS) ----
   {
-    alias: 'melotts',
-    modelId: '@cf/myshell-ai/melotts',
+    alias: 'aura-2-en',
+    modelId: '@cf/deepgram/aura-2-en',
     category: 'tts',
-    adapter: 'tts-melotts',
-    label: 'MeloTTS',
-    description: '多语言语音合成，原生支持中文（zh）、英文（en）、日文（jp）等',
+    adapter: 'tts-aura',
+    label: 'Deepgram Aura 2 (EN)',
+    description: 'Deepgram 新一代英语自然人声合成，支持多音色（luna / thalia / apollo / orion 等）与多封装格式',
     capabilities: ['tts'],
-    defaultParams: { lang: 'zh' },
+    defaultParams: { speaker: 'luna', encoding: 'mp3' },
     defaultEnabled: true,
     isCategoryDefault: true,
   },
@@ -235,9 +279,20 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     category: 'tts',
     adapter: 'tts-aura',
     label: 'Deepgram Aura 1',
-    description: '低延迟英语自然人声合成，支持多音色（luna / asteria / orion 等）',
+    description: '低延迟英语语音合成，支持 luna / asteria / orion 等经典音色',
     capabilities: ['tts'],
     defaultParams: { speaker: 'luna', encoding: 'mp3' },
+    defaultEnabled: false,
+  },
+  {
+    alias: 'aura-2-es',
+    modelId: '@cf/deepgram/aura-2-es',
+    category: 'tts',
+    adapter: 'tts-aura',
+    label: 'Deepgram Aura 2 (ES)',
+    description: 'Deepgram 西班牙语自然人声合成，支持 celeste / nestor / diana 等音色',
+    capabilities: ['tts'],
+    defaultParams: { speaker: 'celeste', encoding: 'mp3' },
     defaultEnabled: false,
   },
 
@@ -265,28 +320,42 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   },
 ]
 
-const PRESET_BY_MODEL_ID = new Map<string, ModelPreset>(MODEL_PRESETS.map((p) => [p.modelId, p]))
+const PRESET_BY_CAT_AND_MODEL = new Map<string, ModelPreset>()
+const PRESET_BY_MODEL_ID = new Map<string, ModelPreset>()
+for (const preset of MODEL_PRESETS) {
+  PRESET_BY_CAT_AND_MODEL.set(`${preset.category}:${preset.modelId}`, preset)
+  if (!PRESET_BY_MODEL_ID.has(preset.modelId)) {
+    PRESET_BY_MODEL_ID.set(preset.modelId, preset)
+  }
+}
 
-export function findPresetByModelId(modelId: string): ModelPreset | undefined {
+export function findPresetByModelId(modelId: string, category?: ModelCategory): ModelPreset | undefined {
+  if (category) {
+    const exact = PRESET_BY_CAT_AND_MODEL.get(`${category}:${modelId}`)
+    if (exact) return exact
+  }
   return PRESET_BY_MODEL_ID.get(modelId)
 }
 
-/** 根据类别与模型 ID 推断最合适的适配器（用于直接传 @cf/... 透传调用） */
+/** 根据类别与模型 ID 推断最合适的适配器（用于直接传 @cf/... 透传调用或目录导入） */
 export function inferAdapter(category: ModelCategory, modelId: string): ModelAdapter {
-  const preset = PRESET_BY_MODEL_ID.get(modelId)
+  const preset = findPresetByModelId(modelId, category)
   if (preset && preset.category === category) return preset.adapter
   const lower = modelId.toLowerCase()
   switch (category) {
     case 'chat':
       return 'chat'
     case 'image':
+      if (lower.includes('flux-2')) return 'image-flux2'
       return lower.includes('flux') ? 'image-flux' : 'image-sdxl'
     case 'image-edit':
+      if (lower.includes('flux-2')) return 'edit-flux2'
       return lower.includes('inpaint') ? 'edit-inpainting' : 'edit-img2img'
     case 'stt':
+      if (lower.includes('nova')) return 'stt-deepgram'
       return lower.includes('turbo') || lower.includes('large-v3') ? 'stt-whisper-b64' : 'stt-whisper-bytes'
     case 'tts':
-      return lower.includes('aura') ? 'tts-aura' : 'tts-melotts'
+      return lower.includes('melo') ? 'tts-melotts' : 'tts-aura'
     case 'embedding':
       return 'embedding'
   }
