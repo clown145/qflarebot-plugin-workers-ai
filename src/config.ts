@@ -117,7 +117,7 @@ export function createDefaultConfig(): StoredConfig {
       label: preset.label,
       description: preset.description,
       capabilities: [...preset.capabilities],
-      ...(preset.defaultParams ? { defaultParams: { ...preset.defaultParams } } : {}),
+      ...(preset.defaultParams ? { defaultParams: structuredClone(preset.defaultParams) } : {}),
       enabled: preset.defaultEnabled,
       isPreset: true,
     }
@@ -133,14 +133,61 @@ export function createDefaultConfig(): StoredConfig {
   }
 }
 
-function sanitizeParams(raw: unknown): Record<string, unknown> | undefined {
-  if (!isRecord(raw)) return undefined
+const BLOCKED_PARAM_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const MAX_PARAM_DEPTH = 4
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function sanitizeParamValue(value: unknown, depth: number): unknown {
+  if (value === null) return null
+  if (typeof value === 'string' || typeof value === 'boolean') return value
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined
+  }
+  if (depth >= MAX_PARAM_DEPTH) return undefined
+
+  if (Array.isArray(value)) {
+    const out: unknown[] = []
+    for (const item of value) {
+      const cleaned = sanitizeParamValue(item, depth + 1)
+      if (cleaned !== undefined) out.push(cleaned)
+    }
+    return out
+  }
+
+  if (isPlainObject(value)) {
+    const rawEntries = Object.entries(value)
+    const out: Record<string, unknown> = {}
+    for (const [rawKey, v] of rawEntries) {
+      const key = rawKey.trim()
+      if (!key || BLOCKED_PARAM_KEYS.has(key) || v === undefined) continue
+      const cleaned = sanitizeParamValue(v, depth + 1)
+      if (cleaned !== undefined) {
+        out[key] = cleaned
+      }
+    }
+    if (Object.keys(out).length === 0 && rawEntries.length > 0) {
+      return undefined
+    }
+    return out
+  }
+
+  return undefined
+}
+
+export function sanitizeParams(raw: unknown): Record<string, unknown> | undefined {
+  if (!isPlainObject(raw)) return undefined
   const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(raw)) {
-    const key = k.trim()
-    if (!key || v === undefined) continue
-    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-      out[key] = v
+  for (const [rawKey, v] of Object.entries(raw)) {
+    const key = rawKey.trim()
+    if (!key || BLOCKED_PARAM_KEYS.has(key) || v === undefined) continue
+    const cleaned = sanitizeParamValue(v, 1)
+    if (cleaned !== undefined) {
+      out[key] = cleaned
     }
   }
   return Object.keys(out).length > 0 ? out : undefined
@@ -321,7 +368,7 @@ export function toModelInfo(entry: StoredModelEntry, defaults: Record<ModelCateg
     label: entry.label,
     ...(entry.description ? { description: entry.description } : {}),
     capabilities: [...entry.capabilities],
-    ...(entry.defaultParams ? { defaultParams: { ...entry.defaultParams } } : {}),
+    ...(entry.defaultParams ? { defaultParams: structuredClone(entry.defaultParams) } : {}),
     isDefault: defaults[entry.category] === entry.alias,
     isPreset: entry.isPreset,
   }

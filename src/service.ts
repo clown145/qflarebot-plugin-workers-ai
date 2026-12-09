@@ -12,6 +12,7 @@ import {
   parseSttOutput,
   parseTtsOutput,
   resolveTtsFallbackMime,
+  shouldReturnRawResponse,
 } from './adapters.js'
 import {
   ALIAS_PATTERN,
@@ -46,7 +47,13 @@ import {
   type WorkersAITranscribeRequest,
   type WorkersAITranscribeResult,
 } from './contract.js'
-import { CATEGORY_META, defaultCapabilitiesFor, findPresetByModelId, inferAdapter } from './presets.js'
+import {
+  CATEGORY_META,
+  defaultCapabilitiesFor,
+  findPresetByModelId,
+  inferAdapter,
+  isWebSocketOnlyModel,
+} from './presets.js'
 
 export interface WorkersAIServiceOptions {
   /** 测试注入自定义 fetch（默认使用全局 fetch） */
@@ -244,7 +251,7 @@ function resolveModelFromConfig(
       label: preset?.label ?? name,
       ...(preset?.description ? { description: preset.description } : {}),
       capabilities: preset ? [...preset.capabilities] : defaultCapabilitiesFor(category, adapter),
-      ...(preset?.defaultParams ? { defaultParams: { ...preset.defaultParams } } : {}),
+      ...(preset?.defaultParams ? { defaultParams: structuredClone(preset.defaultParams) } : {}),
       isDefault: false,
       isPreset: Boolean(preset),
     }
@@ -257,7 +264,7 @@ function resolveModelFromConfig(
   )
 }
 
-function computeStatus(ctx: ServiceContext, config: StoredConfig): WorkersAIStatus {
+export function buildStatusFromConfig(config: StoredConfig, bound: boolean): WorkersAIStatus {
   const enabledCount = {} as Record<ModelCategory, number>
   const defaults = {} as Record<ModelCategory, string>
   let totalEnabled = 0
@@ -271,7 +278,7 @@ function computeStatus(ctx: ServiceContext, config: StoredConfig): WorkersAIStat
   }
 
   return {
-    bound: Boolean(ctx.ai),
+    bound,
     enabled: config.enabled,
     allowArbitraryModels: config.allowArbitraryModels,
     defaultTimeoutMs: config.defaultTimeoutMs,
@@ -279,6 +286,15 @@ function computeStatus(ctx: ServiceContext, config: StoredConfig): WorkersAIStat
     enabledCount,
     totalEnabled,
   }
+}
+
+export function listModelsFromConfig(
+  config: StoredConfig,
+  category?: ModelCategory,
+): WorkersAIModelInfo[] {
+  return config.models
+    .filter((m) => m.enabled && (category === undefined || m.category === category))
+    .map((m) => toModelInfo(m, config.defaults))
 }
 
 // ---------- 实时官方模型目录映射（ctx.ai.models()） ----------
@@ -344,7 +360,8 @@ function mapCatalogEntry(
   const description = typeof raw['description'] === 'string' ? raw['description'].trim() : ''
   const taskObj = isRecord(raw['task']) ? raw['task'] : undefined
   const task = taskObj && typeof taskObj['name'] === 'string' ? taskObj['name'].trim() : ''
-  const primaryCategory = isValidModelId(modelId) ? mapTaskNameToCategory(task) : undefined
+  const wsOnly = isWebSocketOnlyModel(modelId)
+  const primaryCategory = !wsOnly && isValidModelId(modelId) ? mapTaskNameToCategory(task) : undefined
 
   const lowerId = modelId.toLowerCase()
   const extraCategories: ModelCategory[] = []
@@ -356,6 +373,10 @@ function mapCatalogEntry(
     ? raw['tags'].filter((t): t is string => typeof t === 'string' && t.trim().length > 0).map((t) => t.trim())
     : []
   const tagsLower = tags.map((t) => t.toLowerCase())
+  if (wsOnly && !tagsLower.includes('websocket-only')) {
+    tags.push('websocket-only')
+    tagsLower.push('websocket-only')
+  }
 
   const properties: Record<string, string> = {}
   const propsLower: Record<string, string> = {}
@@ -364,15 +385,28 @@ function mapCatalogEntry(
       if (!isRecord(prop) || typeof prop['property_id'] !== 'string') continue
       const key = prop['property_id'].trim()
       if (!key) continue
-      const val =
-        prop['value'] === undefined || prop['value'] === null
-          ? ''
-          : typeof prop['value'] === 'string'
-            ? prop['value'].trim()
-            : String(prop['value'])
+      const rawVal = prop['value']
+      let val = ''
+      if (rawVal === undefined || rawVal === null) {
+        val = ''
+      } else if (typeof rawVal === 'string') {
+        val = rawVal.trim()
+      } else if (typeof rawVal === 'number' || typeof rawVal === 'boolean') {
+        val = String(rawVal)
+      } else {
+        try {
+          val = JSON.stringify(rawVal)
+        } catch {
+          val = String(rawVal)
+        }
+      }
       properties[key] = val
       propsLower[key.toLowerCase()] = val.toLowerCase()
     }
+  }
+  if (wsOnly) {
+    properties['websocket_only'] = 'true'
+    propsLower['websocket_only'] = 'true'
   }
 
   const beta =
@@ -434,7 +468,7 @@ function mapCatalogEntry(
     }
     if (
       tagsLower.some((t) => t.includes('reason')) ||
-      /qwq|qwen3|deepseek-r1|gpt-oss/i.test(modelId)
+      /qwq|qwen3|deepseek-r1|gpt-oss|gemma-4/i.test(modelId)
     ) {
       capSet.add('reasoning')
     }
@@ -500,14 +534,12 @@ export function createWorkersAIService(
 
     async status(): Promise<WorkersAIStatus> {
       const { config } = await loadConfig(ctx)
-      return computeStatus(ctx, config)
+      return buildStatusFromConfig(config, Boolean(ctx.ai))
     },
 
     async listModels(category?: ModelCategory): Promise<WorkersAIModelInfo[]> {
       const { config } = await loadConfig(ctx)
-      return config.models
-        .filter((m) => m.enabled && (category === undefined || m.category === category))
-        .map((m) => toModelInfo(m, config.defaults))
+      return listModelsFromConfig(config, category)
     },
 
     async discoverModels(opts?: WorkersAIDiscoverModelsOptions): Promise<WorkersAICatalogItem[]> {
@@ -522,6 +554,7 @@ export function createWorkersAIService(
 
       const { config } = await loadConfig(ctx)
       const search = typeof opts?.search === 'string' && opts.search.trim() ? opts.search.trim() : undefined
+      const searchTokens = search ? search.toLowerCase().split(/\s+/).filter(Boolean) : []
       const hideExperimental = opts?.hideExperimental ?? false
       const includeDeprecated = opts?.includeDeprecated ?? false
 
@@ -535,7 +568,7 @@ export function createWorkersAIService(
             per_page: CATALOG_PAGE_SIZE,
             page,
             hide_experimental: hideExperimental,
-            ...(search ? { search } : {}),
+            ...(search && searchTokens.length === 1 ? { search } : {}),
           }
           const rawPage = await executeWithinBudget(
             budget,
@@ -547,14 +580,17 @@ export function createWorkersAIService(
             const mapped = mapCatalogEntry(row, config, opts?.category)
             if (!mapped) continue
             if (!includeDeprecated && mapped.deprecated) continue
-            if (search) {
-              const q = search.toLowerCase()
-              const matched =
-                mapped.modelId.toLowerCase().includes(q) ||
-                mapped.description.toLowerCase().includes(q) ||
-                mapped.task.toLowerCase().includes(q) ||
-                mapped.tags.some((t) => t.toLowerCase().includes(q))
-              if (!matched) continue
+            if (searchTokens.length > 0) {
+              const haystack = [
+                mapped.modelId,
+                mapped.name,
+                mapped.description,
+                mapped.task,
+                ...mapped.tags,
+              ]
+                .join(' ')
+                .toLowerCase()
+              if (!searchTokens.every((tok) => haystack.includes(tok))) continue
             }
             const dedupeKey = `${mapped.category ?? ''}:${mapped.modelId}`
             if (seen.has(dedupeKey)) continue
@@ -613,12 +649,13 @@ export function createWorkersAIService(
       const budget = createCallBudget(timeoutMs)
 
       try {
+        const runOpts: AiOptions = shouldReturnRawResponse(target.adapter, target.modelId)
+          ? { signal: budget.signal, returnRawResponse: true }
+          : { signal: budget.signal }
         const media = await executeWithinBudget(
           budget,
           async () => {
-            const raw = await (ai.run(target.modelId as never, input as never, {
-              signal: budget.signal,
-            }) as Promise<unknown>)
+            const raw = await (ai.run(target.modelId as never, input as never, runOpts) as Promise<unknown>)
             return parseImageOutput(raw, { signal: budget.signal })
           },
           { model: target.modelId, alias: target.alias },
@@ -723,12 +760,13 @@ export function createWorkersAIService(
       const budget = createCallBudget(timeoutMs)
 
       try {
+        const runOpts: AiOptions = shouldReturnRawResponse(target.adapter, target.modelId)
+          ? { signal: budget.signal, returnRawResponse: true }
+          : { signal: budget.signal }
         const media = await executeWithinBudget(
           budget,
           async () => {
-            const raw = await (ai.run(target.modelId as never, input as never, {
-              signal: budget.signal,
-            }) as Promise<unknown>)
+            const raw = await (ai.run(target.modelId as never, input as never, runOpts) as Promise<unknown>)
             return parseTtsOutput(raw, fallbackMime, { signal: budget.signal })
           },
           { model: target.modelId, alias: target.alias },
@@ -784,6 +822,16 @@ export function createWorkersAIService(
       if (!isRecord(input)) {
         throw new WorkersAIError('bad_request', 'raw() 的 input 必须是普通 JSON 对象')
       }
+      if (!config.allowArbitraryModels) {
+        const isEnabledModel = config.models.some((m) => m.enabled && m.modelId === modelId)
+        if (!isEnabledModel) {
+          throw new WorkersAIError(
+            'disabled',
+            '已关闭透传未登记模型，请在管理页启用该模型或开启透传开关',
+            { model: modelId },
+          )
+        }
+      }
       const timeoutMs = clampTimeout(opts?.timeout_ms, config.defaultTimeoutMs)
       const budget = createCallBudget(timeoutMs)
       try {
@@ -807,11 +855,18 @@ export function createWorkersAIService(
 
         switch (category) {
           case 'chat': {
+            const isThinkingModel =
+              target.capabilities.includes('reasoning') ||
+              /gemma-4|qwen3|qwq|deepseek-r1|gpt-oss|kimi-k2|glm-4\.7|nemotron-3/i.test(target.modelId)
+            const supportsChatTemplateKwargs = /gemma-4|kimi-k2|glm-4\.7|nemotron-3/i.test(target.modelId)
             const res = await service.chat({
               model: target.alias,
               messages: [{ role: 'user', content: 'Reply with OK.' }],
-              max_tokens: 16,
+              max_tokens: isThinkingModel ? 64 : 16,
               temperature: 0,
+              ...(supportsChatTemplateKwargs
+                ? { extra_body: { chat_template_kwargs: { enable_thinking: false } } }
+                : {}),
             })
             return {
               ok: true,
@@ -819,7 +874,7 @@ export function createWorkersAIService(
               alias: res.alias,
               model: res.model,
               latency_ms: res.latency_ms,
-              detail: res.text.trim().slice(0, 80) || 'OK',
+              detail: res.text.trim().slice(0, 80) || res.reasoning?.trim().slice(0, 80) || 'OK',
             }
           }
           case 'embedding': {

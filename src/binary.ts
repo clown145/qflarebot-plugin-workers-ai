@@ -29,6 +29,16 @@ export function stripDataUri(input: string): { base64: string; contentType?: str
   return { base64: trimmed.replace(/\s+/g, '') }
 }
 
+const STRICT_BASE64_CHARS = /^[A-Za-z0-9+/]+={0,2}$/
+
+export function isValidBase64(base64: string): boolean {
+  if (!base64) return false
+  if (base64.length % 4 === 1) return false
+  if (!STRICT_BASE64_CHARS.test(base64)) return false
+  if (base64.includes('=') && base64.length % 4 !== 0) return false
+  return true
+}
+
 export function base64ToUint8Array(
   input: string,
   maxBytes = MAX_BINARY_BYTES,
@@ -37,6 +47,9 @@ export function base64ToUint8Array(
   const { base64 } = stripDataUri(input)
   if (!base64) {
     throw new WorkersAIError(errorCode, 'Base64 内容为空')
+  }
+  if (!isValidBase64(base64)) {
+    throw new WorkersAIError(errorCode, 'Base64 编码格式无效')
   }
   // 粗算解码后长度提前拦截超大负载，避免 atob 分配过大字符串
   const estimatedBytes = Math.floor((base64.length * 3) / 4)
@@ -326,10 +339,15 @@ function isBlockedIpv6Groups(groups: number[]): boolean {
   if (groups[0] === 0x2002) {
     return true
   }
+  // 2001::/32 Teredo 隧道前缀（RFC 4380）
+  if (groups[0] === 0x2001 && groups[1] === 0x0000) {
+    return true
+  }
   const ula = (groups[0]! & 0xfe00) === 0xfc00 // fc00::/7
   const linkLocal = (groups[0]! & 0xffc0) === 0xfe80 // fe80::/10
+  const siteLocal = (groups[0]! & 0xffc0) === 0xfec0 // fec0::/10（已废弃站点本地地址）
   const multicast = (groups[0]! & 0xff00) === 0xff00 // ff00::/8
-  return ula || linkLocal || multicast
+  return ula || linkLocal || siteLocal || multicast
 }
 
 export function isBlockedHostname(hostname: string): boolean {
@@ -411,8 +429,10 @@ export async function fetchBinaryUrl(
   if (options.signal?.aborted) {
     throw new WorkersAIError('timeout', `拉取远程媒体超时（${options.timeoutMs} ms）`)
   }
-  const effectiveTimeoutMs =
-    options.deadline !== undefined ? options.deadline - Date.now() : options.timeoutMs
+  const now = Date.now()
+  const effectiveDeadline =
+    options.deadline !== undefined ? Math.min(options.deadline, now + options.timeoutMs) : now + options.timeoutMs
+  const effectiveTimeoutMs = effectiveDeadline - now
   if (effectiveTimeoutMs <= 0) {
     throw new WorkersAIError('timeout', `拉取远程媒体超时（${options.timeoutMs} ms）`)
   }
@@ -621,6 +641,120 @@ export async function resolveBinaryInput(
   throw new WorkersAIError('bad_request', '无法识别的二进制输入格式，请传 Uint8Array、Base64 字符串或 { url / base64 / bytes }')
 }
 
+const ERROR_SNIPPET_MAX_BYTES = 2048
+const BINARY_STRING_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\uffff]/
+
+function formatCloudflareErrors(errors: unknown[]): string {
+  const parts: string[] = []
+  for (const item of errors) {
+    if (typeof item === 'string' && item.trim()) {
+      parts.push(item.trim())
+    } else if (typeof item === 'object' && item !== null) {
+      const rec = item as Record<string, unknown>
+      const msg = typeof rec['message'] === 'string' ? rec['message'].trim() : ''
+      const code = rec['code'] !== undefined ? String(rec['code']) : ''
+      if (msg && code) parts.push(`[${code}] ${msg}`)
+      else if (msg) parts.push(msg)
+      else if (code) parts.push(`code ${code}`)
+    }
+  }
+  return parts.join('; ').slice(0, 300) || '上游返回错误'
+}
+
+function extractUpstreamErrorDetail(snippet: string): string {
+  const trimmed = snippet.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>
+        if (Array.isArray(rec['errors']) && rec['errors'].length > 0) {
+          return formatCloudflareErrors(rec['errors'])
+        }
+        if (typeof rec['error'] === 'string' && rec['error'].trim()) {
+          return rec['error'].trim().slice(0, 300)
+        }
+        if (typeof rec['message'] === 'string' && rec['message'].trim()) {
+          return rec['message'].trim().slice(0, 300)
+        }
+      }
+    } catch {
+      // ignore truncated JSON and fall back to raw snippet
+    }
+  }
+  return trimmed.slice(0, 300)
+}
+
+async function readResponseSnippet(
+  response: Response,
+  maxBytes = ERROR_SNIPPET_MAX_BYTES,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (!response.body) {
+    if (signal?.aborted) return ''
+    try {
+      const buf = new Uint8Array(await response.arrayBuffer())
+      return new TextDecoder().decode(buf.subarray(0, maxBytes))
+    } catch {
+      return ''
+    }
+  }
+
+  if (signal?.aborted) {
+    cancelResponseBody(response)
+    return ''
+  }
+
+  const reader = response.body.getReader()
+  const onAbort = () => {
+    void reader.cancel().catch(() => {})
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (total < maxBytes) {
+      if (signal?.aborted) break
+      const { done, value } = await reader.read()
+      if (done || !value) break
+      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value)
+      const remain = maxBytes - total
+      if (chunk.byteLength > remain) {
+        chunks.push(chunk.subarray(0, remain))
+        total += remain
+        break
+      }
+      chunks.push(chunk)
+      total += chunk.byteLength
+    }
+  } catch {
+    // 忽略错误体读取异常，保留已收集片段
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+
+  if (total === 0) return ''
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(out)
+}
+
+function normalizeResponseMime(headerType: string, fallbackMime: string): string {
+  const normalized = headerType === 'audio/mp3' ? 'audio/mpeg' : headerType
+  if (!normalized || normalized === 'application/octet-stream') {
+    return fallbackMime
+  }
+  return normalized
+}
+
 /**
  * 将 Workers AI 返回的任意二进制输出（ReadableStream / Response / Uint8Array / ArrayBuffer /
  * `{ image: base64 }` / `{ audio: base64 }` / base64 string）统一规整为 base64 + contentType + byteSize。
@@ -654,10 +788,79 @@ export async function normalizeBinaryOutput(
   }
 
   if (typeof Response !== 'undefined' && output instanceof Response) {
-    const headerType = output.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
-    const bytes = output.body
-      ? await readStreamLimited(output.body, maxBytes, 'bad_response', options.signal)
-      : new Uint8Array(await output.arrayBuffer())
+    // 1) 必须先检查 HTTP 状态码，绝不能把错误响应体当作图片/音频字节解码
+    if (!output.ok) {
+      const snippet = await readResponseSnippet(output, ERROR_SNIPPET_MAX_BYTES, options.signal)
+      const detail = extractUpstreamErrorDetail(snippet)
+      throw new WorkersAIError(
+        'upstream',
+        `Workers AI 返回异常状态（HTTP ${output.status}）${detail ? `：${detail}` : ''}`,
+        { status: output.status, ...(detail ? { detail } : {}) },
+      )
+    }
+
+    const headerType = output.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+
+    // 2) JSON 响应（例如含 Base64 媒体字段或 { result: { image | audio } } 或 { errors }）
+    if (headerType === 'application/json' || headerType.endsWith('+json')) {
+      const maxJsonBytes = Math.ceil((maxBytes * 4) / 3) + 64 * 1024
+      const contentLength = output.headers.get('content-length')
+      if (contentLength) {
+        const declared = Number(contentLength)
+        if (Number.isFinite(declared) && declared > maxJsonBytes) {
+          cancelResponseBody(output)
+          throw new WorkersAIError('bad_response', '模型返回的 JSON 响应超过体积上限')
+        }
+      }
+      let parsed: unknown
+      try {
+        const jsonBytes = output.body
+          ? await readStreamLimited(output.body, maxJsonBytes, 'bad_response', options.signal)
+          : new Uint8Array(await output.arrayBuffer())
+        if (options.signal?.aborted) {
+          throw new WorkersAIError('timeout', '读取模型 JSON 响应超时')
+        }
+        if (jsonBytes.byteLength > maxJsonBytes) {
+          throw new WorkersAIError('bad_response', '模型返回的 JSON 响应超过体积上限')
+        }
+        parsed = JSON.parse(new TextDecoder().decode(jsonBytes))
+      } catch (err) {
+        cancelResponseBody(output)
+        if (err instanceof WorkersAIError) throw err
+        if (options.signal?.aborted) {
+          throw new WorkersAIError('timeout', '读取模型 JSON 响应超时', { cause: err })
+        }
+        throw new WorkersAIError('bad_response', '模型返回了无法解析的 JSON 响应', { cause: err })
+      }
+      return normalizeBinaryOutput(parsed, options)
+    }
+
+    // 3) 原生二进制流响应
+    const contentLength = output.headers.get('content-length')
+    if (contentLength) {
+      const declared = Number(contentLength)
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        cancelResponseBody(output)
+        throw new WorkersAIError('bad_response', `模型返回的数据超过上限（最大 ${Math.round(maxBytes / 1024 / 1024)} MiB）`)
+      }
+    }
+    let bytes: Uint8Array
+    try {
+      bytes = output.body
+        ? await readStreamLimited(output.body, maxBytes, 'bad_response', options.signal)
+        : new Uint8Array(await output.arrayBuffer())
+    } catch (err) {
+      cancelResponseBody(output)
+      if (err instanceof WorkersAIError) throw err
+      if (options.signal?.aborted) {
+        throw new WorkersAIError('timeout', '读取模型二进制响应超时', { cause: err })
+      }
+      throw new WorkersAIError(
+        'upstream',
+        `读取模型二进制响应失败：${err instanceof Error ? err.message : String(err)}`,
+        { cause: err },
+      )
+    }
     if (options.signal?.aborted) {
       throw new WorkersAIError('timeout', '读取模型二进制响应超时')
     }
@@ -665,9 +868,10 @@ export async function normalizeBinaryOutput(
     if (bytes.byteLength > maxBytes) {
       throw new WorkersAIError('bad_response', `模型返回的数据超过上限（最大 ${Math.round(maxBytes / 1024 / 1024)} MiB）`)
     }
+    const effectiveFallback = normalizeResponseMime(headerType, options.fallbackMime)
     return {
       base64: uint8ArrayToBase64(bytes),
-      contentType: sniffMimeType(bytes, headerType || options.fallbackMime),
+      contentType: sniffMimeType(bytes, effectiveFallback),
       byteSize: bytes.byteLength,
     }
   }
@@ -687,8 +891,20 @@ export async function normalizeBinaryOutput(
     }
   }
 
-  if (typeof output === 'string' && output.trim()) {
+  if (typeof output === 'string') {
+    if (!output.trim()) {
+      throw new WorkersAIError('bad_response', '模型返回了空的字符串媒体数据')
+    }
+    if (BINARY_STRING_CONTROL_RE.test(output)) {
+      throw new WorkersAIError(
+        'bad_response',
+        '模型返回了非 Base64 的原始二进制字符串，无法解析（二进制输出模型需启用 returnRawResponse）',
+      )
+    }
     const { base64, contentType } = stripDataUri(output)
+    if (!isValidBase64(base64)) {
+      throw new WorkersAIError('bad_response', '模型返回的字符串不是合法的 Base64 媒体数据')
+    }
     const bytes = base64ToUint8Array(base64, maxBytes, 'bad_response')
     if (bytes.byteLength === 0) throw new WorkersAIError('bad_response', '模型返回了空的 Base64 数据')
     return {
@@ -698,11 +914,18 @@ export async function normalizeBinaryOutput(
     }
   }
 
-  if (typeof output === 'object' && output !== null) {
+  if (typeof output === 'object' && output !== null && !Array.isArray(output)) {
     const record = output as Record<string, unknown>
+    if (Array.isArray(record['errors']) && record['errors'].length > 0) {
+      const detail = formatCloudflareErrors(record['errors'])
+      throw new WorkersAIError('upstream', `Workers AI 返回错误：${detail}`, { detail })
+    }
     for (const field of options.jsonFields) {
       const value = record[field]
       if (typeof value === 'string' && value.trim()) {
+        if (BINARY_STRING_CONTROL_RE.test(value)) {
+          throw new WorkersAIError('bad_response', `模型返回字段 ${field} 包含非 Base64 原始二进制字符`)
+        }
         const { base64, contentType } = stripDataUri(value)
         const bytes = base64ToUint8Array(base64, maxBytes, 'bad_response')
         if (bytes.byteLength === 0) throw new WorkersAIError('bad_response', `模型返回字段 ${field} 为空`)
@@ -714,6 +937,23 @@ export async function normalizeBinaryOutput(
       }
       if (value instanceof Uint8Array || value instanceof ArrayBuffer) {
         return normalizeBinaryOutput(value, options)
+      }
+    }
+    if (
+      record['result'] !== undefined &&
+      record['result'] !== null &&
+      typeof record['result'] === 'object' &&
+      !Array.isArray(record['result'])
+    ) {
+      const nested = record['result'] as Record<string, unknown>
+      for (const field of options.jsonFields) {
+        const value = nested[field]
+        if (typeof value === 'string' && value.trim()) {
+          return normalizeBinaryOutput(nested, options)
+        }
+        if (value instanceof Uint8Array || value instanceof ArrayBuffer) {
+          return normalizeBinaryOutput(value, options)
+        }
       }
     }
   }

@@ -32,6 +32,7 @@ describe('WorkersAIService', () => {
       const ctx = createMockContext(plugin, { ai })
       const service = createWorkersAIService(ctx)
 
+      const toolParamSchema = { type: 'object', properties: { city: { type: 'string' } } }
       const res = await service.chat({
         messages: [
           { role: 'user', content: '上海天气怎么样？' },
@@ -45,7 +46,7 @@ describe('WorkersAIService', () => {
         tools: [
           {
             name: 'get_weather',
-            parameters: { type: 'object', properties: { city: { type: 'string' } } },
+            parameters: toolParamSchema,
           },
         ],
         tool_choice: { name: 'get_weather' },
@@ -67,10 +68,12 @@ describe('WorkersAIService', () => {
           function: {
             name: 'get_weather',
             description: '',
-            parameters: { type: 'object', properties: { city: { type: 'string' } } },
+            parameters: { type: 'object', properties: { city: { type: 'string', description: '' } } },
           },
         },
       ])
+      // Must NOT mutate caller's original tool parameters schema!
+      expect('description' in toolParamSchema.properties.city).toBe(false)
 
       expect(res.text).toBe('正在查天气')
       expect(res.alias).toBe('llama-3.3-70b')
@@ -163,6 +166,108 @@ describe('WorkersAIService', () => {
         }),
       ).rejects.toMatchObject({ code: 'unsupported' })
     })
+
+    it('validates chat multimodal data URIs, media_type, tool_call_id, image role, refusal & string output', async () => {
+      const { ai, run } = mockAi((_m, input) => {
+        const msgs = input['messages'] as Array<{ content: unknown }>
+        if (msgs[0]?.content === 'refusal-test') {
+          return {
+            choices: [{ message: { role: 'assistant', content: null, refusal: 'I cannot assist with that.' }, finish_reason: 'stop' }],
+          }
+        }
+        if (msgs[0]?.content === 'string-test') {
+          return 'plain string output'
+        }
+        return { response: 'ok' }
+      })
+      const ctx = createMockContext(plugin, { ai })
+      const service = createWorkersAIService(ctx)
+
+      // Uppercase DATA: URI and whitespace-only url falling through to part.data
+      await service.chat({
+        model: 'gemma-4-26b',
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'image', url: 'DATA:IMAGE/PNG;base64,AQID' },
+              { type: 'image', url: '   ', data: 'AQID', media_type: 'image/webp' },
+            ],
+          },
+        ],
+      })
+      const sentMsgs = run.mock.calls[0]![1]['messages'] as Array<{ content: unknown }>
+      expect(sentMsgs[0]!.content).toEqual([
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AQID' } },
+        { type: 'image_url', image_url: { url: 'data:image/webp;base64,AQID' } },
+      ])
+      expect(run.mock.calls[0]![1]['tool_choice']).toBeUndefined()
+
+      // Rejects SVG / disallowed MIME / non-base64 data URI / bad base64 / oversized payload
+      await expect(
+        service.chat({
+          messages: [{ role: 'user', content: [{ type: 'image', url: 'data:image/svg+xml;base64,PHN2Zz4=' }] }],
+        }),
+      ).rejects.toMatchObject({ code: 'bad_request' })
+      await expect(
+        service.chat({
+          messages: [{ role: 'user', content: [{ type: 'image', url: 'data:image/png,raw-not-base64' }] }],
+        }),
+      ).rejects.toMatchObject({ code: 'bad_request' })
+      await expect(
+        service.chat({
+          messages: [{ role: 'user', content: [{ type: 'image', url: 'data:image/png;base64,!!!invalid!!!' }] }],
+        }),
+      ).rejects.toMatchObject({ code: 'bad_request' })
+      await expect(
+        service.chat({
+          messages: [{ role: 'user', content: [{ type: 'image', data: 'AQID', media_type: 'image/svg+xml' }] }],
+        }),
+      ).rejects.toMatchObject({ code: 'bad_request' })
+      await expect(
+        service.chat({
+          messages: [{ role: 'user', content: [{ type: 'image', data: 'AQID', media_type: 'image/png;evil=1' }] }],
+        }),
+      ).rejects.toMatchObject({ code: 'bad_request' })
+      await expect(
+        service.chat({
+          messages: [{ role: 'user', content: [{ type: 'image', data: '!!!bad!!!', media_type: 'image/png' }] }],
+        }),
+      ).rejects.toMatchObject({ code: 'bad_request' })
+      // Oversized (> 6 MiB) data URI rejected cleanly
+      const overLimitB64 = 'A'.repeat(8_500_000)
+      await expect(
+        service.chat({
+          messages: [{ role: 'user', content: [{ type: 'image', url: `data:image/png;base64,${overLimitB64}` }] }],
+        }),
+      ).rejects.toMatchObject({ code: 'bad_request' })
+
+      // Rejects image parts on non-user roles
+      await expect(
+        service.chat({
+          messages: [{ role: 'assistant', content: [{ type: 'image', data: 'AQID', media_type: 'image/png' }] }],
+        }),
+      ).rejects.toMatchObject({ code: 'bad_request' })
+
+      // Rejects tool message with missing or whitespace tool_call_id
+      await expect(
+        service.chat({
+          messages: [{ role: 'tool', content: '{"ok":true}' }],
+        }),
+      ).rejects.toMatchObject({ code: 'bad_request' })
+      await expect(
+        service.chat({
+          messages: [{ role: 'tool', tool_call_id: '   ', content: '{"ok":true}' }],
+        }),
+      ).rejects.toMatchObject({ code: 'bad_request' })
+
+      // Handles refusal & top-level string responses
+      const refusalRes = await service.chat({ messages: [{ role: 'user', content: 'refusal-test' }] })
+      expect(refusalRes.text).toBe('I cannot assist with that.')
+
+      const stringRes = await service.chat({ messages: [{ role: 'user', content: 'string-test' }] })
+      expect(stringRes.text).toBe('plain string output')
+    })
   })
 
   describe('image generation modality', () => {
@@ -183,9 +288,10 @@ describe('WorkersAIService', () => {
         guidance: 7.5,
       })
 
-      const [model, input] = run.mock.calls[0]!
+      const [model, input, opts] = run.mock.calls[0]!
       expect(model).toBe('@cf/black-forest-labs/flux-1-schnell')
       expect(input).toEqual({ prompt: 'a glowing lantern', steps: 8 })
+      expect(opts?.returnRawResponse).toBeUndefined()
       expect(res.base64).toBe(b64)
       expect(res.contentType).toBe('image/jpeg')
       expect(res.byteSize).toBe(jpegBytes.byteLength)
@@ -222,41 +328,99 @@ describe('WorkersAIService', () => {
       expect(res.contentType).toBe('image/png')
     })
 
-    it('clamps num_steps to [1, 20] on Leonardo / SDXL adapter', async () => {
+    it('enables returnRawResponse for phoenix-1.0, clamps steps per Leonardo/SDXL model, and omits negative_prompt on lucid-origin', async () => {
+      const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
       const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02])
-      const { ai, run } = mockAi(
-        () =>
-          new ReadableStream<Uint8Array>({
-            start(c) {
-              c.enqueue(pngBytes)
-              c.close()
-            },
-          }),
-      )
+      const { ai, run } = mockAi((model) => {
+        if (model === '@cf/leonardo/phoenix-1.0') {
+          return new Response(jpegBytes, { status: 200, headers: { 'content-type': 'image/jpeg' } })
+        }
+        if (model === '@cf/leonardo/lucid-origin') {
+          return { image: uint8ArrayToBase64(pngBytes) }
+        }
+        return new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(pngBytes)
+            c.close()
+          },
+        })
+      })
       const ctx = createMockContext(plugin, { ai })
       const cfg = createDefaultConfig()
       cfg.models.find((m) => m.alias === 'phoenix-1.0')!.enabled = true
+      cfg.models.find((m) => m.alias === 'lucid-origin')!.enabled = true
+      cfg.models.push({
+        alias: 'custom-sdxl',
+        modelId: '@cf/lykon/dreamshaper-8-lcm',
+        category: 'image',
+        adapter: 'image-sdxl',
+        label: 'Dreamshaper',
+        capabilities: ['image'],
+        enabled: true,
+        isPreset: false,
+      })
       await saveConfig(ctx, cfg)
       const service = createWorkersAIService(ctx)
 
-      const res = await service.generateImage({
+      // 1) phoenix-1.0: returnRawResponse: true, num_steps [1, 50], supports negative_prompt
+      const phoenixRes = await service.generateImage({
         model: 'phoenix-1.0',
         prompt: 'mountain sunrise',
         negative_prompt: 'blurry',
-        steps: 50, // must clamp to 20
+        steps: 80, // must clamp to 50
         guidance: 3.5,
       })
-
-      const [model, input] = run.mock.calls[0]!
-      expect(model).toBe('@cf/leonardo/phoenix-1.0')
-      expect(input).toEqual({
+      const [phoenixModel, phoenixInput, phoenixOpts] = run.mock.calls[0]!
+      expect(phoenixModel).toBe('@cf/leonardo/phoenix-1.0')
+      expect(phoenixOpts?.returnRawResponse).toBe(true)
+      expect(phoenixInput).toEqual({
         prompt: 'mountain sunrise',
         negative_prompt: 'blurry',
-        num_steps: 20,
+        num_steps: 50,
         guidance: 3.5,
       })
-      expect(res.contentType).toBe('image/png')
-      expect(res.byteSize).toBe(pngBytes.byteLength)
+      expect(phoenixRes.contentType).toBe('image/jpeg')
+      expect(phoenixRes.byteSize).toBe(jpegBytes.byteLength)
+
+      // 2) lucid-origin: returnRawResponse NOT set (JSON model), num_steps [1, 40], negative_prompt omitted
+      const lucidRes = await service.generateImage({
+        model: 'lucid-origin',
+        prompt: 'forest mist',
+        negative_prompt: 'should be stripped',
+        extra_body: { negative_prompt: 'also stripped' },
+        steps: 60, // must clamp to 40
+        guidance: 4.5,
+      })
+      const [lucidModel, lucidInput, lucidOpts] = run.mock.calls[1]!
+      expect(lucidModel).toBe('@cf/leonardo/lucid-origin')
+      expect(lucidOpts?.returnRawResponse).toBeUndefined()
+      expect(lucidInput).toEqual({
+        prompt: 'forest mist',
+        num_steps: 40,
+        guidance: 4.5,
+      })
+      expect(lucidRes.contentType).toBe('image/png')
+
+      // 3) generic SDXL: num_steps [1, 20], supports negative_prompt
+      await service.generateImage({
+        model: 'custom-sdxl',
+        prompt: 'ocean waves',
+        negative_prompt: 'text',
+        steps: 35, // must clamp to 20
+      })
+      expect(run.mock.calls[2]![1]).toEqual({
+        prompt: 'ocean waves',
+        negative_prompt: 'text',
+        num_steps: 20,
+      })
+      expect(run.mock.calls[2]![2]?.returnRawResponse).toBeUndefined()
+
+      // 4) Passing flux-2-dev as arbitrary image model does NOT inherit image-edit preset metadata
+      const flux2DevResolved = await service.resolve('image', '@cf/black-forest-labs/flux-2-dev')
+      expect(flux2DevResolved.category).toBe('image')
+      expect(flux2DevResolved.adapter).toBe('image-flux2')
+      expect(flux2DevResolved.capabilities).toEqual(['image'])
+      expect(flux2DevResolved.isPreset).toBe(false)
     })
   })
 
@@ -476,35 +640,95 @@ describe('WorkersAIService', () => {
       await expect(
         service.transcribe({ model: '@cf/deepgram/flux', audio: audioBytes }),
       ).rejects.toMatchObject({ code: 'unsupported' })
+
+      // Deepgram Nova 3 deletes inherited detect_language when language is explicitly set,
+      // and returns { text: '' } cleanly on silent audio (empty channels / alternatives)
+      const { ai: silentAi, run: silentRun } = mockAi(() => ({ results: { channels: [] } }))
+      const silentCtx = createMockContext(plugin, { ai: silentAi })
+      const silentCfg = createDefaultConfig()
+      const novaEntry = silentCfg.models.find((m) => m.alias === 'nova-3')!
+      novaEntry.enabled = true
+      novaEntry.defaultParams = { detect_language: true }
+      await saveConfig(silentCtx, silentCfg)
+      const silentSvc = createWorkersAIService(silentCtx)
+
+      const silentRes = await silentSvc.transcribe({ model: 'nova-3', audio: audioBytes, language: 'zh' })
+      expect(silentRun.mock.calls[0]![1]['language']).toBe('zh')
+      expect(silentRun.mock.calls[0]![1]['detect_language']).toBeUndefined()
+      expect(silentRes.text).toBe('')
     })
   })
 
-  describe('TTS modality (Deepgram Aura 2 encoding/container mapping)', () => {
-    it('uses aura-2-en by default and maps wav, pcm, ogg, aac, mp3 encodings and fallback MIMEs accurately', async () => {
+  describe('TTS modality (Deepgram Aura 2 returnRawResponse & encoding/container mapping)', () => {
+    it('enables returnRawResponse for Aura, maps encodings, and clears conflicting inherited containers', async () => {
       const rawPcmLookingLikeMp3 = new Uint8Array([0xff, 0xfb, 0x00, 0x01, 0x02, 0x03])
       const wavBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x41, 0x56, 0x45])
       const oggBytes = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0x00])
       const aacBytes = new Uint8Array([0xff, 0xf1, 0x50, 0x80, 0x01])
       const mp3Bytes = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x01])
 
-      const { ai, run } = mockAi((_model, input) => {
-        if (input['container'] === 'wav') return wavBytes
-        if (input['container'] === 'none') return rawPcmLookingLikeMp3
-        if (input['container'] === 'ogg') return oggBytes
-        if (input['encoding'] === 'aac') return aacBytes
-        return new ReadableStream<Uint8Array>({
-          start(c) {
-            c.enqueue(mp3Bytes)
-            c.close()
-          },
-        })
+      const { ai, run } = mockAi((model, input) => {
+        if (model.includes('melotts')) return { audio: uint8ArrayToBase64(mp3Bytes) }
+        if (input['container'] === 'wav') {
+          return new Response(wavBytes, { status: 200, headers: { 'content-type': 'audio/wav' } })
+        }
+        if (input['container'] === 'none') {
+          return new Response(rawPcmLookingLikeMp3, {
+            status: 200,
+            headers: { 'content-type': 'application/octet-stream' },
+          })
+        }
+        if (input['container'] === 'ogg') {
+          return new Response(oggBytes, { status: 200, headers: { 'content-type': 'audio/ogg' } })
+        }
+        if (input['encoding'] === 'aac') {
+          return new Response(aacBytes, { status: 200, headers: { 'content-type': 'audio/aac' } })
+        }
+        return new Response(mp3Bytes, { status: 200, headers: { 'content-type': 'audio/mpeg' } })
       })
       const ctx = createMockContext(plugin, { ai })
+      const cfg = createDefaultConfig()
+      cfg.models.push(
+        {
+          alias: 'aura-wav-default',
+          modelId: '@cf/deepgram/aura-2-en',
+          category: 'tts',
+          adapter: 'tts-aura',
+          label: 'Aura WAV Default',
+          capabilities: ['tts'],
+          defaultParams: { speaker: 'luna', encoding: 'linear16', container: 'wav' },
+          enabled: true,
+          isPreset: false,
+        },
+        {
+          alias: 'aura-ogg-default',
+          modelId: '@cf/deepgram/aura-2-en',
+          category: 'tts',
+          adapter: 'tts-aura',
+          label: 'Aura OGG Default',
+          capabilities: ['tts'],
+          defaultParams: { speaker: 'luna', encoding: 'opus', container: 'ogg' },
+          enabled: true,
+          isPreset: false,
+        },
+        {
+          alias: 'custom-melo',
+          modelId: '@cf/myshell-ai/melotts',
+          category: 'tts',
+          adapter: 'tts-melotts',
+          label: 'MeloTTS',
+          capabilities: ['tts'],
+          enabled: true,
+          isPreset: false,
+        },
+      )
+      await saveConfig(ctx, cfg)
       const service = createWorkersAIService(ctx)
 
       const mp3Res = await service.speak({ text: 'Hello world', speaker: 'thalia' })
       expect(run.mock.calls[0]![0]).toBe('@cf/deepgram/aura-2-en')
       expect(run.mock.calls[0]![1]).toEqual({ text: 'Hello world', speaker: 'thalia', encoding: 'mp3' })
+      expect(run.mock.calls[0]![2]?.returnRawResponse).toBe(true)
       expect(mp3Res.contentType).toBe('audio/mpeg')
 
       const wavRes = await service.speak({ text: 'Hi wav', encoding: 'wav' })
@@ -541,6 +765,27 @@ describe('WorkersAIService', () => {
         encoding: 'aac',
       })
       expect(aacRes.contentType).toBe('audio/aac')
+
+      // Inherited container 'wav' cleared when overriding encoding to 'opus'
+      await service.speak({ model: 'aura-wav-default', text: 'Hi opus', encoding: 'opus' })
+      expect(run.mock.calls[5]![1]).toEqual({ text: 'Hi opus', speaker: 'luna', encoding: 'opus' })
+
+      // Inherited container 'ogg' cleared when overriding encoding to 'linear16'
+      await service.speak({ model: 'aura-ogg-default', text: 'Hi linear16', encoding: 'linear16' })
+      expect(run.mock.calls[6]![1]).toEqual({ text: 'Hi linear16', speaker: 'luna', encoding: 'linear16' })
+
+      // Compatible inherited 'wav' preserved for 'mulaw'
+      await service.speak({ model: 'aura-wav-default', text: 'Hi mulaw', encoding: 'mulaw' })
+      expect(run.mock.calls[7]![1]).toEqual({
+        text: 'Hi mulaw',
+        speaker: 'luna',
+        encoding: 'mulaw',
+        container: 'wav',
+      })
+
+      // MeloTTS (JSON model) must NOT pass returnRawResponse: true
+      await service.speak({ model: 'custom-melo', text: '你好' })
+      expect(run.mock.calls[8]![2]?.returnRawResponse).toBeUndefined()
 
       await expect(service.speak({ text: 'bad', encoding: 'wma' })).rejects.toMatchObject({
         code: 'bad_request',
@@ -624,6 +869,62 @@ describe('WorkersAIService', () => {
       expect(melo?.deprecated).toBe(true)
       expect(melo?.deprecationDate).toBe('2025-01-01')
 
+      // Multi-token whitespace search, structured properties JSON.stringify, gemma-4 reasoning detection,
+      // and @cf/deepgram/flux marked WebSocket-only unsupported (never stt-whisper-bytes)
+      const richRows = [
+        {
+          id: 'g4',
+          source: 1,
+          name: '@cf/google/gemma-4-26b-a4b-it',
+          description: 'Gemma 4 MoE',
+          task: { id: 't1', name: 'Text Generation', description: '' },
+          tags: [],
+          properties: [
+            { property_id: 'price', value: [{ currency: 'USD', price: 0.011 }] },
+          ],
+        },
+        {
+          id: 'f2',
+          source: 1,
+          name: '@cf/black-forest-labs/flux-2-klein-9b',
+          description: 'Fast image generator',
+          task: { id: 't2', name: 'Text-to-Image', description: '' },
+          tags: [],
+          properties: [],
+        },
+        {
+          id: 'dgf',
+          source: 1,
+          name: '@cf/deepgram/flux',
+          description: 'Realtime WebSocket ASR',
+          task: { id: 't3', name: 'Automatic Speech Recognition', description: '' },
+          tags: [],
+          properties: [],
+        },
+      ]
+      const { ai: richAi } = mockAi(() => ({}), () => ({ result: richRows }))
+      const richSvc = createWorkersAIService(createMockContext(plugin, { ai: richAi }))
+
+      const allRich = await richSvc.discoverModels()
+      const gemmaItem = allRich.find((m) => m.modelId === '@cf/google/gemma-4-26b-a4b-it')!
+      expect(gemmaItem.capabilities).toContain('reasoning')
+      expect(gemmaItem.properties['price']).toBe('[{"currency":"USD","price":0.011}]')
+      expect(gemmaItem.properties['price']).not.toContain('[object Object]')
+
+      const fluxWsItem = allRich.find((m) => m.modelId === '@cf/deepgram/flux')!
+      expect(fluxWsItem.category).toBeUndefined()
+      expect(fluxWsItem.recommendedAdapter).toBeUndefined()
+      expect(fluxWsItem.properties['websocket_only']).toBe('true')
+      expect(fluxWsItem.tags).toContain('websocket-only')
+
+      // Excluded when filtering category === 'stt'
+      const sttRich = await richSvc.discoverModels({ category: 'stt' })
+      expect(sttRich.some((m) => m.modelId === '@cf/deepgram/flux')).toBe(false)
+
+      // Multi-token search "flux klein" matches flux-2-klein-9b
+      const multiSearch = await richSvc.discoverModels({ search: 'flux klein' })
+      expect(multiSearch.map((m) => m.modelId)).toEqual(['@cf/black-forest-labs/flux-2-klein-9b'])
+
       // Pagination stops at 3 pages maximum even if every page returns 100 entries
       const pagedModels = vi.fn(async (params?: AiModelsSearchParams) => {
         const page = params?.page ?? 1
@@ -673,7 +974,7 @@ describe('WorkersAIService', () => {
       expect(res.vectors).toHaveLength(2)
     })
 
-    it('supports raw() escape hatch and passes AbortSignal', async () => {
+    it('supports raw() escape hatch, gates unregistered models on allowArbitraryModels, and passes AbortSignal', async () => {
       const { ai, run } = mockAi(() => ({ translated_text: '你好' }))
       const ctx = createMockContext(plugin, { ai })
       const service = createWorkersAIService(ctx)
@@ -687,6 +988,24 @@ describe('WorkersAIService', () => {
       )
 
       await expect(service.raw('gpt-4o', {})).rejects.toMatchObject({ code: 'bad_request' })
+
+      // When allowArbitraryModels is false: unregistered & disabled models are blocked with 'disabled',
+      // while enabled models in config remain callable via raw()
+      const cfg = createDefaultConfig()
+      cfg.allowArbitraryModels = false
+      await saveConfig(ctx, cfg)
+
+      await expect(service.raw('@cf/meta/m2m100-1.2b', { text: 'hello' })).rejects.toMatchObject({
+        code: 'disabled',
+        message: '已关闭透传未登记模型，请在管理页启用该模型或开启透传开关',
+      })
+      // Registered preset but disabled (qwen3-30b defaultEnabled: false)
+      await expect(service.raw('@cf/qwen/qwen3-30b-a3b-fp8', { messages: [] })).rejects.toMatchObject({
+        code: 'disabled',
+      })
+      // Registered and enabled model succeeds
+      const allowedRaw = await service.raw('@cf/meta/llama-3.3-70b-instruct-fp8-fast', { prompt: 'hi' })
+      expect(allowedRaw).toEqual({ translated_text: '你好' })
     })
 
     it('aborts shared AbortSignal on timeout and enforces timeout across ReadableStream consumption', async () => {
@@ -788,8 +1107,8 @@ describe('WorkersAIService', () => {
       ).rejects.toMatchObject({ code: 'upstream' })
     })
 
-    it('supports ping across categories', async () => {
-      const { ai } = mockAi((model) => {
+    it('supports ping across categories and disables thinking for gemma-4-26b', async () => {
+      const { ai, run } = mockAi((model) => {
         if (model.includes('bge')) return { data: [[0.1, 0.2]] }
         return { response: 'OK' }
       })
@@ -798,6 +1117,13 @@ describe('WorkersAIService', () => {
 
       const chatPing = await svc.ping()
       expect(chatPing.ok).toBe(true)
+      expect(run.mock.calls[0]![1]['chat_template_kwargs']).toBeUndefined()
+
+      const gemmaPing = await svc.ping({ category: 'chat', model: 'gemma-4-26b' })
+      expect(gemmaPing.ok).toBe(true)
+      expect(gemmaPing.model).toBe('@cf/google/gemma-4-26b-a4b-it')
+      expect(run.mock.calls[1]![1]['chat_template_kwargs']).toEqual({ enable_thinking: false })
+      expect(run.mock.calls[1]![1]['max_tokens']).toBe(64)
       expect(chatPing.detail).toBe('OK')
 
       const embPing = await svc.ping({ category: 'embedding' })

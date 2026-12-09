@@ -1,4 +1,5 @@
 import type { Route, RouteInput } from '@qqbot/sdk'
+import { readStreamLimited } from './binary.js'
 import {
   CONFIG_LIMITS,
   isModelCategory,
@@ -19,7 +20,12 @@ import {
 } from './contract.js'
 import { PAGE_HTML } from './page.js'
 import { ADAPTER_LABELS, CATEGORY_META, MODEL_PRESETS } from './presets.js'
-import { createWorkersAIService, type WorkersAIServiceOptions } from './service.js'
+import {
+  buildStatusFromConfig,
+  createWorkersAIService,
+  listModelsFromConfig,
+  type WorkersAIServiceOptions,
+} from './service.js'
 
 class RouteHttpError extends Error {
   readonly status: number
@@ -61,10 +67,34 @@ function statusForError(err: WorkersAIError): number {
 }
 
 async function readJsonBody(request: Request, maxBytes = CONFIG_LIMITS.maxBodyBytes): Promise<Record<string, unknown>> {
-  const raw = await request.text()
-  if (raw.length > maxBytes) {
-    throw new RouteHttpError(413, `请求体过大（上限 ${Math.round(maxBytes / 1024)} KB）`)
+  const contentLength = request.headers.get('content-length')
+  if (contentLength) {
+    const declared = Number(contentLength)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      void request.body?.cancel().catch(() => {})
+      throw new RouteHttpError(413, `请求体过大（上限 ${Math.round(maxBytes / 1024)} KB）`)
+    }
   }
+
+  let bytes: Uint8Array
+  if (request.body) {
+    try {
+      bytes = await readStreamLimited(request.body, maxBytes, 'bad_request')
+    } catch (err) {
+      if (err instanceof WorkersAIError && err.code === 'bad_request') {
+        throw new RouteHttpError(413, `请求体过大（上限 ${Math.round(maxBytes / 1024)} KB）`)
+      }
+      throw err
+    }
+  } else {
+    const buf = new Uint8Array(await request.arrayBuffer())
+    if (buf.byteLength > maxBytes) {
+      throw new RouteHttpError(413, `请求体过大（上限 ${Math.round(maxBytes / 1024)} KB）`)
+    }
+    bytes = buf
+  }
+
+  const raw = new TextDecoder().decode(bytes)
   if (!raw.trim()) return {}
   let parsed: unknown
   try {
@@ -155,12 +185,9 @@ export function createRoutes(options: WorkersAIServiceOptions = {}): Route[] {
       path: '/api/state',
       auth: 'admin',
       handler: handle(async ({ ctx }) => {
-        const service = createWorkersAIService(ctx, options)
-        const [loaded, status, enabledModels] = await Promise.all([
-          loadConfig(ctx),
-          service.status(),
-          service.listModels(),
-        ])
+        const loaded = await loadConfig(ctx)
+        const status = buildStatusFromConfig(loaded.config, Boolean(ctx.ai))
+        const enabledModels = listModelsFromConfig(loaded.config)
         return jsonResponse({
           ok: true,
           plugin: { name: ctx.plugin.name, version: ctx.plugin.version },
@@ -230,8 +257,8 @@ export function createRoutes(options: WorkersAIServiceOptions = {}): Route[] {
           ...draft,
           version: Math.max(1, loaded.config.version + 1),
         })
-        const service = createWorkersAIService(ctx, options)
-        const [status, enabledModels] = await Promise.all([service.status(), service.listModels()])
+        const status = buildStatusFromConfig(saved, Boolean(ctx.ai))
+        const enabledModels = listModelsFromConfig(saved)
         return jsonResponse({
           ok: true,
           config: saved,
@@ -246,8 +273,8 @@ export function createRoutes(options: WorkersAIServiceOptions = {}): Route[] {
       auth: 'admin',
       handler: handle(async ({ ctx }) => {
         const config = await resetConfig(ctx)
-        const service = createWorkersAIService(ctx, options)
-        const [status, enabledModels] = await Promise.all([service.status(), service.listModels()])
+        const status = buildStatusFromConfig(config, Boolean(ctx.ai))
+        const enabledModels = listModelsFromConfig(config)
         return jsonResponse({
           ok: true,
           config,

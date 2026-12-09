@@ -4,7 +4,9 @@ import {
   CONFIG_KEY,
   createDefaultConfig,
   loadConfig,
+  normalizeConfig,
   resetConfig,
+  sanitizeParams,
   saveConfig,
   validateConfig,
 } from './config.js'
@@ -29,11 +31,34 @@ describe('config persistence, presets & validation', () => {
       expect(presetIds.has(retired), `retired model ${retired} must not be in MODEL_PRESETS`).toBe(false)
     }
 
-    // Multi-category lookup distinguishes image vs image-edit for flux-2-klein-9b
+    // Multi-category lookup distinguishes image vs image-edit and NEVER falls back across categories
     const flux2Img = findPresetByModelId('@cf/black-forest-labs/flux-2-klein-9b', 'image')
     const flux2Edit = findPresetByModelId('@cf/black-forest-labs/flux-2-klein-9b', 'image-edit')
     expect(flux2Img?.adapter).toBe('image-flux2')
     expect(flux2Edit?.adapter).toBe('edit-flux2')
+    expect(findPresetByModelId('@cf/black-forest-labs/flux-2-dev', 'image')).toBeUndefined()
+    expect(findPresetByModelId('@cf/black-forest-labs/flux-2-dev', 'image-edit')?.alias).toBe('flux-2-dev-edit')
+
+    // Aligns presets with workers-types@4.20260702.1
+    const llama31 = MODEL_PRESETS.find((p) => p.alias === 'llama-3.1-8b')
+    expect(llama31?.modelId).toBe('@cf/meta/llama-3.1-8b-instruct-fp8')
+    const qwenCoder = MODEL_PRESETS.find((p) => p.alias === 'qwen-coder-32b')
+    expect(qwenCoder?.capabilities).toContain('tools')
+
+    // normalizeConfig must not inherit image-edit preset metadata for flux-2-dev under image
+    const normalized = normalizeConfig({
+      models: [
+        {
+          alias: 'flux-2-dev-gen',
+          modelId: '@cf/black-forest-labs/flux-2-dev',
+          category: 'image',
+          adapter: 'image-flux2',
+          enabled: true,
+        },
+      ],
+    })
+    expect(normalized.models[0]!.isPreset).toBe(false)
+    expect(normalized.models[0]!.capabilities).toEqual(['image'])
 
     // Adapter inference for arbitrary pass-through models
     expect(inferAdapter('image', '@cf/black-forest-labs/flux-1-schnell')).toBe('image-flux')
@@ -45,9 +70,49 @@ describe('config persistence, presets & validation', () => {
     expect(inferAdapter('stt', '@cf/deepgram/nova-3')).toBe('stt-deepgram')
     expect(inferAdapter('stt', '@cf/openai/whisper-large-v3-turbo')).toBe('stt-whisper-b64')
     expect(inferAdapter('stt', '@cf/openai/whisper')).toBe('stt-whisper-bytes')
+    expect(() => inferAdapter('stt', '@cf/deepgram/flux')).toThrow(/WebSocket/)
     expect(inferAdapter('tts', '@cf/deepgram/aura-2-en')).toBe('tts-aura')
     expect(inferAdapter('tts', '@cf/deepgram/aura-2-es')).toBe('tts-aura')
     expect(inferAdapter('tts', '@cf/myshell-ai/melotts')).toBe('tts-melotts')
+  })
+
+  it('preserves safe nested objects & arrays in defaultParams while blocking prototype pollution, non-finite numbers, and excessive depth', async () => {
+    const raw = JSON.parse(
+      '{"max_tokens":1024,"chat_template_kwargs":{"enable_thinking":false},"stop":["\\n","END"],"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2},"nested":{"constructor":"x","ok":true},"deep":{"l2":{"l3":{"l4":42,"tooDeep":{"x":1}}}}}',
+    ) as Record<string, unknown>
+    raw['badNaN'] = Number.NaN
+    raw['badInf'] = Number.POSITIVE_INFINITY
+    raw['mixedArr'] = [1, Number.NaN, 'ok', Number.NEGATIVE_INFINITY]
+
+    const sanitized = sanitizeParams(raw)
+    expect(sanitized).toEqual({
+      max_tokens: 1024,
+      chat_template_kwargs: { enable_thinking: false },
+      stop: ['\n', 'END'],
+      nested: { ok: true },
+      deep: { l2: { l3: { l4: 42 } } },
+      mixedArr: [1, 'ok'],
+    })
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined()
+    expect(Object.prototype.hasOwnProperty.call(sanitized, '__proto__')).toBe(false)
+
+    // Survives saveConfig + loadConfig round-trip
+    const ctx = createMockContext(plugin)
+    const cfg = createDefaultConfig()
+    const gemma = cfg.models.find((m) => m.alias === 'gemma-4-26b')!
+    gemma.defaultParams = {
+      max_tokens: 1024,
+      chat_template_kwargs: { enable_thinking: false },
+      stop: ['\n'],
+    }
+    await saveConfig(ctx, cfg)
+    const loaded = await loadConfig(ctx)
+    const loadedGemma = loaded.config.models.find((m) => m.alias === 'gemma-4-26b')!
+    expect(loadedGemma.defaultParams).toEqual({
+      max_tokens: 1024,
+      chat_template_kwargs: { enable_thinking: false },
+      stop: ['\n'],
+    })
   })
 
   it('returns curated active defaults lazily without writing to KV on read', async () => {

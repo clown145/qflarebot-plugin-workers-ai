@@ -367,7 +367,10 @@ export interface WorkersAIService {
   transcribe(req: WorkersAITranscribeRequest): Promise<WorkersAITranscribeResult>
   speak(req: WorkersAISpeakRequest): Promise<WorkersAISpeakResult>
   embed(req: WorkersAIEmbedRequest): Promise<WorkersAIEmbedResult>
-  /** 底层逃生舱：直接调用任意合法的 @cf/... 或 @hf/... 模型 */
+  /**
+   * 底层逃生舱：直接调用合法的 @cf/... 或 @hf/... 模型。
+   * 受 `allowArbitraryModels` 开关约束：关闭时仅放行配置中已启用的模型，未登记模型将抛出 `code: 'disabled'`。
+   */
   raw(model: string, input: Record<string, unknown>, opts?: { timeout_ms?: number }): Promise<unknown>
   ping(opts?: { category?: ModelCategory; model?: string }): Promise<WorkersAIPingResult>
 }

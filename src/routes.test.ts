@@ -51,9 +51,13 @@ describe('admin routes & /wai command', () => {
     expect(PAGE_HTML).toContain('ALLOWED_AUDIO_MIMES')
     expect(PAGE_HTML).toContain('BASE64_PATTERN')
     expect(PAGE_HTML).not.toContain('image/svg+xml')
-    // 实时官方模型目录面板
+    // 实时官方模型目录面板与并发乱序保护、TTS 音色重置、dialog close 清理
     expect(PAGE_HTML).toContain('id="fetchCatalogBtn"')
     expect(PAGE_HTML).toContain('/api/catalog')
+    expect(PAGE_HTML).toContain('catalogRequestSeq')
+    expect(PAGE_HTML).toContain('lastAutoTtsValue')
+    expect(PAGE_HTML).toContain('collectKnownTtsDefaults')
+    expect(PAGE_HTML).toContain("addEventListener('close'")
     // 外链必须带 target="_blank" rel="noopener"
     const links = PAGE_HTML.match(/<a\b[^>]*>/g) ?? []
     for (const tag of links) {
@@ -67,6 +71,68 @@ describe('admin routes & /wai command', () => {
     expect(match).not.toBeNull()
     const scriptBody = match![1]!.replace(/^\s*import\s+.*$/gm, '')
     expect(() => new Function(scriptBody)).not.toThrow()
+  })
+
+  it('PAGE_HTML syncTtsInputsForSelectedModel resets default speakers cleanly across Aura & MeloTTS switches while preserving custom input', () => {
+    const match = /<script type="module">([\s\S]*?)<\/script>/.exec(PAGE_HTML)
+    expect(match).not.toBeNull()
+    const scriptBody = match![1]!
+    const fnMatch =
+      /(function collectKnownTtsDefaults\(\)[\s\S]*?function syncTtsInputsForSelectedModel\(\)[\s\S]*?\n    \})/.exec(
+        scriptBody,
+      )
+    expect(fnMatch).not.toBeNull()
+
+    const ttsSelect = { value: 'aura-2-en' }
+    const ttsInput = { value: 'luna', placeholder: '' }
+    const serverState = {
+      presets: [
+        { alias: 'aura-2-en', category: 'tts', defaultParams: { speaker: 'luna' } },
+        { alias: 'aura-1', category: 'tts', defaultParams: { speaker: 'luna' } },
+        { alias: 'aura-2-es', category: 'tts', defaultParams: { speaker: 'celeste' } },
+      ],
+      modelsByCategory: {
+        tts: [
+          { alias: 'aura-2-en', modelId: '@cf/deepgram/aura-2-en', adapter: 'tts-aura', defaultParams: { speaker: 'luna' } },
+          { alias: 'aura-2-es', modelId: '@cf/deepgram/aura-2-es', adapter: 'tts-aura', defaultParams: { speaker: 'celeste' } },
+          { alias: 'aura-1', modelId: '@cf/deepgram/aura-1', adapter: 'tts-aura', defaultParams: { speaker: 'luna' } },
+          { alias: 'melotts', modelId: '@cf/myshell-ai/melotts', adapter: 'tts-melotts', defaultParams: { lang: 'zh' } },
+        ],
+      },
+    }
+    const runner = new Function(
+      '$',
+      'serverState',
+      `let lastAutoTtsValue = '';\n${fnMatch![1]!}\nreturn { syncTtsInputsForSelectedModel };`,
+    )
+    const { syncTtsInputsForSelectedModel } = runner(
+      (id: string) => (id === 'ttsModel' ? ttsSelect : ttsInput),
+      serverState,
+    ) as { syncTtsInputsForSelectedModel: () => void }
+
+    syncTtsInputsForSelectedModel()
+    expect(ttsInput.value).toBe('luna')
+
+    ttsSelect.value = 'aura-2-es'
+    syncTtsInputsForSelectedModel()
+    expect(ttsInput.value).toBe('celeste')
+
+    ttsSelect.value = 'aura-1'
+    syncTtsInputsForSelectedModel()
+    expect(ttsInput.value).toBe('luna')
+
+    ttsSelect.value = 'melotts'
+    syncTtsInputsForSelectedModel()
+    expect(ttsInput.value).toBe('zh')
+
+    // User custom speaker is preserved when switching between models
+    ttsSelect.value = 'aura-2-en'
+    syncTtsInputsForSelectedModel()
+    expect(ttsInput.value).toBe('luna')
+    ttsInput.value = 'thalia'
+    ttsSelect.value = 'aura-1'
+    syncTtsInputsForSelectedModel()
+    expect(ttsInput.value).toBe('thalia')
   })
 
   it('handles GET /api/catalog with filters, validation, and unbound/unsupported errors', async () => {
@@ -199,6 +265,87 @@ describe('admin routes & /wai command', () => {
     expect(resetRes.status).toBe(200)
     const resetData = (await resetRes.json()) as { ok: boolean; status: { allowArbitraryModels: boolean } }
     expect(resetData.status.allowArbitraryModels).toBe(true)
+  })
+
+  it('performs only 1 KV read in GET /api/state and avoids stale KV re-reads in PUT /api/config & POST /api/config/reset', async () => {
+    const ctx = createMockContext(plugin)
+    const getSpy = vi.spyOn(ctx.kv, 'get')
+
+    // 1) GET /api/state: exactly 1 KV read
+    const stateRes = await findRoute('GET', '/api/state').handler({
+      ctx,
+      request: new Request('https://bot.example.com/p/workers-ai/api/state'),
+      params: {},
+      authenticated: true,
+    })
+    expect(stateRes.status).toBe(200)
+    expect(getSpy).toHaveBeenCalledTimes(1)
+
+    // 2) Simulate eventually consistent KV: after put/delete, kv.get still returns STALE snapshot
+    const initialCfg = createDefaultConfig()
+    const stalePayload = JSON.stringify({ ...initialCfg, defaultTimeoutMs: 25_000, allowArbitraryModels: true })
+    getSpy.mockResolvedValue(stalePayload)
+
+    getSpy.mockClear()
+    const updatedCfg = structuredClone(initialCfg)
+    updatedCfg.defaultTimeoutMs = 13_000
+    updatedCfg.allowArbitraryModels = false
+    const putRes = await findRoute('PUT', '/api/config').handler({
+      ctx,
+      request: new Request('https://bot.example.com/p/workers-ai/api/config', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ config: updatedCfg }),
+      }),
+      params: {},
+      authenticated: true,
+    })
+    expect(putRes.status).toBe(200)
+    // Only 1 read before save (to bump version), ZERO re-reads after put!
+    expect(getSpy).toHaveBeenCalledTimes(1)
+    const putJson = (await putRes.json()) as {
+      status: { defaultTimeoutMs: number; allowArbitraryModels: boolean }
+      config: { defaultTimeoutMs: number }
+    }
+    expect(putJson.status.defaultTimeoutMs).toBe(13_000)
+    expect(putJson.status.allowArbitraryModels).toBe(false)
+
+    // 3) POST /api/config/reset: ZERO KV reads, immediately returns fresh defaults even if KV get is stale
+    getSpy.mockResolvedValue(JSON.stringify({ ...initialCfg, allowArbitraryModels: false, enabled: false }))
+    getSpy.mockClear()
+    const resetRes = await findRoute('POST', '/api/config/reset').handler({
+      ctx,
+      request: new Request('https://bot.example.com/p/workers-ai/api/config/reset', { method: 'POST' }),
+      params: {},
+      authenticated: true,
+    })
+    expect(resetRes.status).toBe(200)
+    expect(getSpy).toHaveBeenCalledTimes(0)
+    const resetJson = (await resetRes.json()) as {
+      status: { allowArbitraryModels: boolean; enabled: boolean }
+    }
+    expect(resetJson.status.allowArbitraryModels).toBe(true)
+    expect(resetJson.status.enabled).toBe(true)
+  })
+
+  it('enforces UTF-8 byte cap via readStreamLimited in readJsonBody (returns 413 for multi-byte overflow)', async () => {
+    const ctx = createMockContext(plugin)
+    // 100,000 Chinese chars = 100k UTF-16 code units (< 256 KiB as .length) but 300,000 UTF-8 bytes (> 256 KiB)!
+    const hugeUtf8Body = JSON.stringify({ prompt: '测'.repeat(100_000) })
+    expect(hugeUtf8Body.length).toBeLessThan(256 * 1024)
+    expect(new TextEncoder().encode(hugeUtf8Body).byteLength).toBeGreaterThan(256 * 1024)
+
+    const res = await findRoute('POST', '/api/test/chat').handler({
+      ctx,
+      request: new Request('https://bot.example.com/p/workers-ai/api/test/chat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: hugeUtf8Body,
+      }),
+      params: {},
+      authenticated: true,
+    })
+    expect(res.status).toBe(413)
   })
 
   it('handles test endpoints: chat, image, tts (Aura 2), embed', async () => {

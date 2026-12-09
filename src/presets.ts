@@ -1,4 +1,4 @@
-import type { ModelAdapter, ModelCapability, ModelCategory } from './contract.js'
+import { WorkersAIError, type ModelAdapter, type ModelCapability, type ModelCategory } from './contract.js'
 
 /**
  * 显式排除 Cloudflare 已退役 / 不可用的旧模型 ID，防止误写回内置预设。
@@ -13,12 +13,10 @@ type RetiredModelIds =
   | '@cf/google/gemma-3-12b-it'
 
 /**
- * 编译期强校验的预设模型 ID 类型：基于 `@cloudflare/workers-types` 的 `keyof AiModels`，
- * 排除已下线旧模型，并白名单放行线上现役但类型暂未收录的 `@cf/meta/llama-3.1-8b-instruct-fast`。
+ * 编译期强校验的预设模型 ID 类型：直接基于 `@cloudflare/workers-types` 的 `keyof AiModels`，
+ * 显式排除已下线旧模型。
  */
-export type PresetModelId =
-  | Exclude<keyof AiModels, RetiredModelIds>
-  | '@cf/meta/llama-3.1-8b-instruct-fast'
+export type PresetModelId = Exclude<keyof AiModels, RetiredModelIds>
 
 export interface ModelPreset {
   alias: string
@@ -79,7 +77,7 @@ export const ADAPTER_LABELS: Record<ModelAdapter, string> = {
   chat: 'Chat 通用（兼容 OpenAI / Legacy 响应）',
   'image-flux': 'FLUX.1（JSON base64 返回，仅 prompt + steps [1–8]）',
   'image-flux2': 'FLUX.2（Multipart FormData 输入，JSON base64 返回）',
-  'image-sdxl': 'SDXL / Leonardo（num_steps [1–20] + guidance，兼容流与 JSON 返回）',
+  'image-sdxl': 'SDXL / Leonardo（Phoenix [1–50] / Lucid Origin [1–40] / SDXL [1–20]，自动适配返回格式）',
   'edit-flux2': 'FLUX.2 改图（Multipart input_image_0 + prompt，JSON base64 返回）',
   'edit-img2img': '兼容图生图（image_b64 参数，用于自定义模型）',
   'edit-inpainting': '兼容局部重绘（image + mask 字节数组，用于自定义模型）',
@@ -87,7 +85,7 @@ export const ADAPTER_LABELS: Record<ModelAdapter, string> = {
   'stt-whisper-b64': 'Whisper Turbo（audio Base64 字符串 + language / vad_filter）',
   'stt-whisper-bytes': 'Whisper 基础版（audio 字节数组）',
   'stt-deepgram': 'Deepgram Nova（audio 流 + contentType）',
-  'tts-aura': 'Deepgram Aura（text + speaker + encoding/container，音频流返回）',
+  'tts-aura': 'Deepgram Aura（text + speaker + encoding/container，原生二进制音频响应）',
   'tts-melotts': '兼容 MeloTTS（prompt + lang，用于自定义模型）',
   embedding: '文本向量（text -> data[][]）',
 }
@@ -112,11 +110,11 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   },
   {
     alias: 'llama-3.1-8b',
-    modelId: '@cf/meta/llama-3.1-8b-instruct-fast',
+    modelId: '@cf/meta/llama-3.1-8b-instruct-fp8',
     category: 'chat',
     adapter: 'chat',
-    label: 'Llama 3.1 8B Fast',
-    description: '轻量低延迟、Neurons 消耗低，适合高并发摘要与轻量指令',
+    label: 'Llama 3.1 8B FP8',
+    description: '轻量低延迟 FP8 量化版，Neurons 消耗低，适合高并发摘要与轻量指令',
     capabilities: ['text', 'json'],
     defaultParams: { max_tokens: 1024 },
     defaultEnabled: true,
@@ -138,8 +136,8 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     category: 'chat',
     adapter: 'chat',
     label: 'Qwen 2.5 Coder 32B',
-    description: '代码生成、解释与结构化输出表现强，中文理解优秀',
-    capabilities: ['text', 'json'],
+    description: '代码生成、解释与结构化输出表现强，支持工具调用与中文理解',
+    capabilities: ['text', 'tools', 'json'],
     defaultParams: { max_tokens: 2048 },
     defaultEnabled: false,
   },
@@ -329,18 +327,29 @@ for (const preset of MODEL_PRESETS) {
   }
 }
 
+/** 仅支持 WebSocket 实时连接的模型（不支持同步 RPC 适配器调用） */
+export function isWebSocketOnlyModel(modelId: string): boolean {
+  return modelId.trim().toLowerCase() === '@cf/deepgram/flux'
+}
+
 export function findPresetByModelId(modelId: string, category?: ModelCategory): ModelPreset | undefined {
-  if (category) {
-    const exact = PRESET_BY_CAT_AND_MODEL.get(`${category}:${modelId}`)
-    if (exact) return exact
+  if (category !== undefined) {
+    return PRESET_BY_CAT_AND_MODEL.get(`${category}:${modelId}`)
   }
   return PRESET_BY_MODEL_ID.get(modelId)
 }
 
 /** 根据类别与模型 ID 推断最合适的适配器（用于直接传 @cf/... 透传调用或目录导入） */
 export function inferAdapter(category: ModelCategory, modelId: string): ModelAdapter {
+  if (isWebSocketOnlyModel(modelId)) {
+    throw new WorkersAIError(
+      'unsupported',
+      `模型 ${modelId} 仅支持 WebSocket 实时流式连接，不支持同步适配器调用`,
+      { model: modelId },
+    )
+  }
   const preset = findPresetByModelId(modelId, category)
-  if (preset && preset.category === category) return preset.adapter
+  if (preset) return preset.adapter
   const lower = modelId.toLowerCase()
   switch (category) {
     case 'chat':

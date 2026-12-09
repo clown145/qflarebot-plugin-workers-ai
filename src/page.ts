@@ -518,6 +518,8 @@ Workers AI 提供全球边缘推理能力。</textarea>
     let editingIndex = -1
     let catalogItems = []
     let catalogLoaded = false
+    let catalogRequestSeq = 0
+    let lastAutoTtsValue = ''
     let confirmResolver = null
 
     function el(tag, attrs, children) {
@@ -577,15 +579,15 @@ Workers AI 提供全球边缘推理能力。</textarea>
     }
 
     function finishConfirmDialog(accepted) {
+      const resolve = confirmResolver
+      confirmResolver = null
       const dlg = $('confirmDialog')
       if (typeof dlg.close === 'function' && dlg.open) {
         dlg.close()
       } else {
         dlg.removeAttribute('open')
       }
-      if (confirmResolver) {
-        const resolve = confirmResolver
-        confirmResolver = null
+      if (resolve) {
         resolve(Boolean(accepted))
       }
     }
@@ -678,21 +680,41 @@ Workers AI 提供全球边缘推理能力。</textarea>
       }
     }
 
+    function collectKnownTtsDefaults() {
+      const defaults = new Set(['zh', 'en', 'luna', 'celeste'])
+      const sources = [
+        ...(Array.isArray(serverState?.presets) ? serverState.presets.filter((p) => p.category === 'tts') : []),
+        ...(Array.isArray(serverState?.modelsByCategory?.tts) ? serverState.modelsByCategory.tts : []),
+      ]
+      for (const item of sources) {
+        if (typeof item?.defaultParams?.speaker === 'string' && item.defaultParams.speaker.trim()) {
+          defaults.add(item.defaultParams.speaker.trim())
+        }
+        if (typeof item?.defaultParams?.lang === 'string' && item.defaultParams.lang.trim()) {
+          defaults.add(item.defaultParams.lang.trim())
+        }
+      }
+      return defaults
+    }
+
     function syncTtsInputsForSelectedModel() {
       const alias = $('ttsModel').value
       const info = (serverState?.modelsByCategory?.tts || []).find((m) => m.alias === alias)
       const input = $('ttsLang')
       if (!info) return
-      if (info.adapter === 'tts-melotts') {
-        input.placeholder = 'zh / en / jp'
-        if (!input.value.trim() || input.value === 'luna' || input.value === 'celeste') {
-          input.value = String(info.defaultParams?.lang || 'zh')
-        }
-      } else {
-        input.placeholder = 'luna / thalia / orion / celeste'
-        if (!input.value.trim() || input.value === 'zh' || input.value === 'en') {
-          input.value = String(info.defaultParams?.speaker || 'luna')
-        }
+      const isMelo = info.adapter === 'tts-melotts'
+      const nextDefault = isMelo
+        ? String(info.defaultParams?.lang || 'zh')
+        : String(
+            info.defaultParams?.speaker ||
+              (String(info.modelId || '').toLowerCase().includes('aura-2-es') ? 'celeste' : 'luna'),
+          )
+      input.placeholder = isMelo ? 'zh / en / jp' : 'luna / thalia / orion / celeste'
+      const currentVal = input.value.trim()
+      const knownDefaults = collectKnownTtsDefaults()
+      if (!currentVal || currentVal === lastAutoTtsValue || knownDefaults.has(currentVal)) {
+        input.value = nextDefault
+        lastAutoTtsValue = nextDefault
       }
     }
 
@@ -1011,6 +1033,10 @@ Workers AI 提供全球边缘推理能力。</textarea>
               }),
             )
           }
+        } else if (item.properties?.websocket_only === 'true') {
+          controls.push(
+            el('span', { className: 'pill pill--warn', textContent: '仅支持 WebSocket' }),
+          )
         } else {
           controls.push(
             el('span', { className: 'pill', textContent: '可通过 raw() 调用' }),
@@ -1027,6 +1053,7 @@ Workers AI 提供全球边缘推理能力。</textarea>
     }
 
     async function fetchOfficialCatalog() {
+      const seq = ++catalogRequestSeq
       const btn = $('fetchCatalogBtn')
       const statusEl = $('catalogStatus')
       btn.disabled = true
@@ -1042,7 +1069,9 @@ Workers AI 提供全球边缘推理能力。</textarea>
         if (hideExp) params.set('hideExperimental', 'true')
         const qs = params.toString()
         const res = await bridge.fetch('/api/catalog' + (qs ? '?' + qs : ''))
+        if (seq !== catalogRequestSeq) return
         const data = await res.json().catch(() => null)
+        if (seq !== catalogRequestSeq) return
         if (!res.ok || !data || !data.ok) {
           catalogItems = []
           catalogLoaded = false
@@ -1057,13 +1086,16 @@ Workers AI 提供全球边缘推理能力。</textarea>
         statusEl.textContent = '已获取 ' + catalogItems.length + ' 个现役官方模型。点击「+ 加入草稿」后别忘了保存配置。'
         renderCatalogList()
       } catch (err) {
+        if (seq !== catalogRequestSeq) return
         catalogItems = []
         catalogLoaded = false
         statusEl.className = 'notice notice--warn'
         statusEl.textContent = '拉取官方模型目录失败：' + (err instanceof Error ? err.message : String(err))
         renderCatalogList()
       } finally {
-        btn.disabled = false
+        if (seq === catalogRequestSeq) {
+          btn.disabled = false
+        }
       }
     }
 
@@ -1593,6 +1625,13 @@ Workers AI 提供全球边缘推理能力。</textarea>
       $('confirmDialog').addEventListener('cancel', (ev) => {
         ev.preventDefault()
         finishConfirmDialog(false)
+      })
+      $('confirmDialog').addEventListener('close', () => {
+        if (confirmResolver) {
+          const resolve = confirmResolver
+          confirmResolver = null
+          resolve(false)
+        }
       })
       $('confirmDialog').addEventListener('click', (ev) => {
         if (ev.target === $('confirmDialog')) finishConfirmDialog(false)

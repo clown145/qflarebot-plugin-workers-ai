@@ -130,7 +130,7 @@ const emb = await wai.embed({
   text: ['第一段文本', '第二段文本'],
 })
 
-// 8. 底层逃生舱与连通检测
+// 8. 底层逃生舱与连通检测（raw() 受 allowArbitraryModels 约束：关闭时仅放行已启用模型，否则抛 disabled）
 const rawOut = await wai.raw('@cf/meta/m2m100-1.2b', { text: 'hello', target_lang: 'zh' })
 const ping = await wai.ping({ category: 'chat' })
 ```
@@ -142,7 +142,7 @@ const ping = await wai.ping({ category: 'chat' })
 | `code` | 含义 |
 | --- | --- |
 | `unbound` | Worker 未绑定 `ctx.ai` |
-| `disabled` | 管理员在插件页面停用了服务 |
+| `disabled` | 管理员在插件页面停用了服务，或在关闭透传开关时使用 `raw()` 调用了未启用模型 |
 | `unknown_model` | 别名不存在、未启用、类别不匹配或未开启透传 |
 | `bad_request` | 必填参数缺失或格式非法 |
 | `unsupported` | 当前接口或运行时不支持的能力（如对话中传音频/文件、FLUX.2 传 mask 或运行时不支持 `ai.models()`） |

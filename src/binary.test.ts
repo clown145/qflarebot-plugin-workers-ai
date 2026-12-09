@@ -120,6 +120,111 @@ describe('binary & base64 utilities', () => {
     await expect(
       normalizeBinaryOutput('!!!corrupt-base64!!!', { jsonFields: ['image'], fallbackMime: 'image/png' }),
     ).rejects.toMatchObject({ code: 'bad_response' })
+    // Raw leaked binary / UTF-8 replacement string must fail clearly with bad_response
+    await expect(
+      normalizeBinaryOutput('\xff\xd8\xff\xe0\x00\x10\ufffdraw-jpeg', {
+        jsonFields: ['image'],
+        fallbackMime: 'image/jpeg',
+      }),
+    ).rejects.toMatchObject({ code: 'bad_response' })
+    await expect(
+      normalizeBinaryOutput('   ', { jsonFields: ['image'], fallbackMime: 'image/png' }),
+    ).rejects.toMatchObject({ code: 'bad_response' })
+  })
+
+  it('hardens normalizeBinaryOutput for Response (non-OK errors, JSON envelopes, and binary streams)', async () => {
+    // 1) Non-OK Response must throw upstream with bounded snippet and cancel remainder (NEVER decode as media)
+    const errCancel = vi.fn(async () => {})
+    const bigErrChunk = new TextEncoder().encode('X'.repeat(8192))
+    const errStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bigErrChunk)
+      },
+      cancel: errCancel,
+    })
+    const errResp = new Response(errStream, { status: 502, headers: { 'content-type': 'text/plain' } })
+    let caughtErr: unknown
+    try {
+      await normalizeBinaryOutput(errResp, { jsonFields: ['audio'], fallbackMime: 'audio/mpeg' })
+    } catch (e) {
+      caughtErr = e
+    }
+    expect(caughtErr).toBeInstanceOf(WorkersAIError)
+    expect((caughtErr as WorkersAIError).code).toBe('upstream')
+    expect((caughtErr as WorkersAIError).status).toBe(502)
+    expect(((caughtErr as WorkersAIError).detail ?? '').length).toBeLessThanOrEqual(300)
+    expect(errCancel).toHaveBeenCalledTimes(1)
+
+    // Non-OK JSON error response extracts Cloudflare error message cleanly
+    const cfErrResp = new Response(JSON.stringify({ errors: [{ code: 7003, message: 'Invalid speaker' }] }), {
+      status: 400,
+      headers: { 'content-type': 'application/json' },
+    })
+    await expect(
+      normalizeBinaryOutput(cfErrResp, { jsonFields: ['audio'], fallbackMime: 'audio/mpeg' }),
+    ).rejects.toMatchObject({ code: 'upstream', status: 400, detail: '[7003] Invalid speaker' })
+
+    // 2) OK JSON Response with { image }, { result: { audio } }, or { errors }
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+    const jsonImgResp = new Response(JSON.stringify({ image: uint8ArrayToBase64(jpegBytes) }), {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+    })
+    const parsedJsonImg = await normalizeBinaryOutput(jsonImgResp, {
+      jsonFields: ['image'],
+      fallbackMime: 'image/png',
+    })
+    expect(parsedJsonImg.contentType).toBe('image/jpeg')
+    expect(parsedJsonImg.byteSize).toBe(jpegBytes.byteLength)
+
+    const mp3Bytes = new Uint8Array([0x49, 0x44, 0x33, 0x04, 0x00, 0x01])
+    const nestedJsonResp = new Response(JSON.stringify({ result: { audio: uint8ArrayToBase64(mp3Bytes) } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+    const parsedNested = await normalizeBinaryOutput(nestedJsonResp, {
+      jsonFields: ['audio'],
+      fallbackMime: 'audio/mpeg',
+    })
+    expect(parsedNested.contentType).toBe('audio/mpeg')
+    expect(parsedNested.byteSize).toBe(mp3Bytes.byteLength)
+
+    const okJsonWithErrors = new Response(
+      JSON.stringify({ success: false, errors: [{ code: 5000, message: 'Inference failed' }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    await expect(
+      normalizeBinaryOutput(okJsonWithErrors, { jsonFields: ['image'], fallbackMime: 'image/png' }),
+    ).rejects.toMatchObject({ code: 'upstream', detail: '[5000] Inference failed' })
+
+    // 3) OK binary Response preserves real Content-Type and falls back properly on octet-stream
+    const rawPcm = new Uint8Array([0xff, 0xfb, 0x00, 0x01])
+    const octetPcmResp = new Response(rawPcm, {
+      status: 200,
+      headers: { 'content-type': 'application/octet-stream' },
+    })
+    const parsedPcm = await normalizeBinaryOutput(octetPcmResp, {
+      jsonFields: ['audio'],
+      fallbackMime: 'audio/pcm',
+    })
+    expect(parsedPcm.contentType).toBe('audio/pcm')
+    expect(parsedPcm.byteSize).toBe(rawPcm.byteLength)
+
+    // Binary Response respects AbortSignal timeout and cancels stream
+    const ac = new AbortController()
+    const stalledCancel = vi.fn(async () => {})
+    const stalledResp = new Response(
+      new ReadableStream<Uint8Array>({
+        start() {},
+        cancel: stalledCancel,
+      }),
+      { status: 200, headers: { 'content-type': 'audio/mpeg' } },
+    )
+    setTimeout(() => ac.abort(), 30)
+    await expect(
+      normalizeBinaryOutput(stalledResp, { jsonFields: ['audio'], fallbackMime: 'audio/mpeg', signal: ac.signal }),
+    ).rejects.toMatchObject({ code: 'timeout' })
+    expect(stalledCancel).toHaveBeenCalled()
   })
 })
 
@@ -153,8 +258,12 @@ describe('SSRF protection & fetch lifecycle on URL media inputs', () => {
       'https://[64:ff9b::127.0.0.1]/a.png', // 64:ff9b::/96 NAT64 well-known
       'https://[64:ff9b:1::1]/a.png', // 64:ff9b:1::/48 NAT64 local-use
       'https://[2002:7f00:1::1]/a.png', // 2002::/16 6to4
+      'https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/a.png', // 2001::/32 Teredo
+      'https://[2001::1]/a.png', // 2001::/32 Teredo
       'https://[fd00::1]/a.png',
       'https://[fe80::1]/a.png',
+      'https://[fec0::1]/a.png', // fec0::/10 site-local
+      'https://[feff::1]/a.png', // fec0::/10 upper bound
     ]
 
     for (const url of blockedUrls) {
@@ -169,7 +278,25 @@ describe('SSRF protection & fetch lifecycle on URL media inputs', () => {
     expect(isBlockedHostname('127.0.0.1..')).toBe(true)
     expect(isBlockedHostname('metadata.goog..')).toBe(true)
     expect(isBlockedHostname('example.com')).toBe(false)
+    expect(isBlockedHostname('[2001:4860:4860::8888]')).toBe(false)
     expect(assertSafeHttpsUrl('https://cdn.example.com/img.png').hostname).toBe('cdn.example.com')
+  })
+
+  it('respects Math.min(deadline, Date.now() + timeoutMs) when both deadline and timeoutMs are provided', async () => {
+    const slowFetch = vi.fn<typeof fetch>((_url, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    })
+    const started = Date.now()
+    await expect(
+      fetchBinaryUrl('https://cdn.example.com/slow.png', {
+        timeoutMs: 60,
+        deadline: Date.now() + 10_000,
+        fetchImpl: slowFetch,
+      }),
+    ).rejects.toMatchObject({ code: 'timeout' })
+    expect(Date.now() - started).toBeLessThan(500)
   })
 
   it('re-validates redirect targets, cancels unused response bodies on early returns, and handles stream timeout/error', async () => {
